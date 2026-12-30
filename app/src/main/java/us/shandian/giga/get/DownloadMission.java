@@ -28,6 +28,7 @@ import javax.net.ssl.SSLException;
 import org.schabi.newpipe.streams.io.StoredFileHelper;
 import us.shandian.giga.postprocessing.Postprocessing;
 import us.shandian.giga.service.DownloadManagerService;
+import us.shandian.giga.util.SnapFetchMetadataHelper;
 import us.shandian.giga.util.Utility;
 
 import static org.schabi.newpipe.BuildConfig.DEBUG;
@@ -127,12 +128,17 @@ public class DownloadMission extends Mission {
     /**
      * Maximum of download threads running, chosen by the user
      */
-    public int threadCount = 3;
+    public int threadCount = 6;
 
     /**
      * information required to recover a download
      */
     public MissionRecoveryInfo[] recoveryInfo;
+
+    public String snapTitle;
+    public String snapArtist;
+    public String snapThumbnailUrl;
+    private transient boolean snapMetaDone;
 
     private transient int finishCount;
     public transient volatile boolean running;
@@ -384,6 +390,16 @@ public class DownloadMission extends Mission {
             return;
         }
 
+        if (!snapMetaDone && SnapFetchMetadataHelper.shouldEmbed(this)) {
+            snapMetaDone = true;
+            threads = new Thread[]{
+                    runAsync(1, () -> {
+                        SnapFetchMetadataHelper.embedMetadataSafely(this);
+                        notifyFinished();
+                    })
+            };
+            return;
+        }
 
         // this mission is fully finished
 
