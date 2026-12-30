@@ -13,16 +13,19 @@ import android.content.SharedPreferences;
 import android.content.SharedPreferences.OnSharedPreferenceChangeListener;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.media.MediaScannerConnection;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkInfo;
 import android.net.NetworkRequest;
 import android.net.Uri;
 import android.os.Binder;
+import android.os.Environment;
 import android.os.Handler;
 import android.os.Handler.Callback;
 import android.os.IBinder;
 import android.os.Message;
+import android.provider.DocumentsContract;
 import android.util.Log;
 import android.widget.Toast;
 
@@ -40,6 +43,7 @@ import androidx.preference.PreferenceManager;
 
 import org.schabi.newpipe.R;
 import org.schabi.newpipe.download.DownloadActivity;
+import org.schabi.newpipe.extractor.Image;
 import org.schabi.newpipe.extractor.stream.StreamInfo;
 import org.schabi.newpipe.player.helper.LockManager;
 import org.schabi.newpipe.streams.io.StoredDirectoryHelper;
@@ -120,12 +124,57 @@ public class DownloadManagerService extends Service {
     private PendingIntent mOpenDownloadList;
 
     /**
-     * notify media scanner on downloaded media file ...
+     * notify media scanner on downloaded media file (Android 10-16 SAF & File fix)
      *
      * @param file the downloaded file uri
      */
     private void notifyMediaScanner(Uri file) {
-        sendBroadcast(new Intent(Intent.ACTION_MEDIA_SCANNER_SCAN_FILE, file));
+        if (file == null) return;
+        try {
+            sendBroadcast(new Intent(Intent.ACTION_MEDIA_SCANNER_SCAN_FILE, file));
+            String resolvedPath = resolveFilePathFromUri(file);
+            if (resolvedPath != null) {
+                MediaScannerConnection.scanFile(this, new String[]{resolvedPath}, null, null);
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "Media scanner notify failed: " + e.getMessage());
+        }
+    }
+
+    @Nullable
+    private String resolveFilePathFromUri(@NonNull Uri uri) {
+        if ("file".equalsIgnoreCase(uri.getScheme())) {
+            return uri.getPath();
+        }
+        if ("content".equalsIgnoreCase(uri.getScheme())
+                && "com.android.externalstorage.documents".equals(uri.getAuthority())) {
+            try {
+                final String docId = DocumentsContract.getDocumentId(uri);
+                final String[] split = docId.split(":", 2);
+                if (split.length == 2 && "primary".equalsIgnoreCase(split[0])) {
+                    return Environment.getExternalStorageDirectory() + "/" + split[1];
+                }
+            } catch (Exception ignored) {
+                // fallback silently
+            }
+        }
+        return null;
+    }
+
+    @Nullable
+    private static String pickBestThumbnailUrl(@Nullable List<Image> images) {
+        if (images == null || images.isEmpty()) return null;
+        String bestUrl = null;
+        int bestScore = -1;
+        for (Image img : images) {
+            if (img == null || img.getUrl() == null || img.getUrl().isEmpty()) continue;
+            int score = Math.max(img.getWidth(), img.getHeight());
+            if (bestUrl == null || score >= bestScore) {
+                bestScore = score;
+                bestUrl = img.getUrl();
+            }
+        }
+        return bestUrl;
     }
 
     @Override
@@ -390,7 +439,7 @@ public class DownloadManagerService extends Service {
         String[] psArgs = intent.getStringArrayExtra(EXTRA_POSTPROCESSING_ARGS);
         long nearLength = intent.getLongExtra(EXTRA_NEAR_LENGTH, 0);
         String tag = intent.getStringExtra(EXTRA_STORAGE_TAG);
-        StreamInfo streamInfo = (StreamInfo)intent.getSerializableExtra(EXTRA_STREAM_INFO);
+        StreamInfo streamInfo = (StreamInfo) intent.getSerializableExtra(EXTRA_STREAM_INFO);
         final var recovery = IntentCompat.getParcelableArrayListExtra(intent, EXTRA_RECOVERY_INFO,
                 MissionRecoveryInfo.class);
         Objects.requireNonNull(recovery);
@@ -410,9 +459,14 @@ public class DownloadManagerService extends Service {
 
         final DownloadMission mission = new DownloadMission(urls, storage, kind, ps);
         mission.threadCount = threads;
-        mission.source = streamInfo.getUrl();
         mission.nearLength = nearLength;
         mission.recoveryInfo = recovery.toArray(new MissionRecoveryInfo[0]);
+        if (streamInfo != null) {
+            mission.source = streamInfo.getUrl();
+            mission.snapTitle = streamInfo.getName();
+            mission.snapArtist = streamInfo.getUploaderName();
+            mission.snapThumbnailUrl = pickBestThumbnailUrl(streamInfo.getThumbnails());
+        }
 
         if (ps != null)
             ps.setTemporalDir(DownloadManager.pickAvailableTemporalDir(this));
