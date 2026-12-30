@@ -98,9 +98,11 @@ import io.reactivex.rxjava3.disposables.Disposable;
 import io.reactivex.rxjava3.schedulers.Schedulers;
 
 /**
- * Get the url from the intent and open it in the chosen preferred player.
+ * Get the url from the intent and open it in the chosen preferred player or SnapFetch popup.
  */
 public class RouterActivity extends AppCompatActivity {
+    public static final String PREF_DIRECT_SHARE_DOWNLOAD = "snapfetch_share_direct_download";
+
     protected final CompositeDisposable disposables = new CompositeDisposable();
     @State
     protected int currentServiceId = -1;
@@ -122,20 +124,10 @@ public class RouterActivity extends AppCompatActivity {
         setTheme(ThemeHelper.isLightThemeSelected(this)
                 ? R.style.RouterActivityThemeLight : R.style.RouterActivityThemeDark);
 
-        // Pass-through touch events to background activities
-        // so that our transparent window won't lock UI in the meantime
-        // network request is underway before showing PlaylistDialog or DownloadDialog
-        // (ref: https://stackoverflow.com/a/10606141)
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
                 | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
                 | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE);
 
-        // Android never fails to impress us with a list of new restrictions per API.
-        // Starting with S (Android 12) one of the prerequisite conditions has to be met
-        // before the FLAG_NOT_TOUCHABLE flag is allowed to kick in:
-        // @see WindowManager.LayoutParams#FLAG_NOT_TOUCHABLE
-        // For our present purpose it seems we can just set LayoutParams.alpha to 0
-        // on the strength of "4. Fully transparent windows" without affecting the scrim of dialogs
         final WindowManager.LayoutParams params = getWindow().getAttributes();
         params.alpha = 0f;
         getWindow().setAttributes(params);
@@ -143,11 +135,6 @@ public class RouterActivity extends AppCompatActivity {
         super.onCreate(savedInstanceState);
         Bridge.restoreInstanceState(this, savedInstanceState);
 
-        // FragmentManager will take care to recreate (Playlist|Download)Dialog when screen rotates
-        // We used to .setOnDismissListener(dialog -> finish()); when creating these DialogFragments
-        // but those callbacks won't survive a config change
-        // Try an alternate approach to hook into FragmentManager instead, to that effect
-        // (ref: https://stackoverflow.com/a/44028453)
         final FragmentManager fm = getSupportFragmentManager();
         if (dismissListener == null) {
             dismissListener = new FragmentManager.FragmentLifecycleCallbacks() {
@@ -156,7 +143,6 @@ public class RouterActivity extends AppCompatActivity {
                                                 @NonNull final Fragment f) {
                     super.onFragmentDestroyed(fm, f);
                     if (f instanceof DialogFragment && fm.getFragments().isEmpty()) {
-                        // No more DialogFragments, we're done
                         finish();
                     }
                 }
@@ -177,7 +163,6 @@ public class RouterActivity extends AppCompatActivity {
     @Override
     protected void onStop() {
         super.onStop();
-        // we need to dismiss the dialog before leaving the activity or we get leaks
         if (alertDialogChoice != null) {
             alertDialogChoice.dismiss();
         }
@@ -193,11 +178,7 @@ public class RouterActivity extends AppCompatActivity {
     protected void onStart() {
         super.onStart();
 
-        // Don't overlap the DialogFragment after rotating the screen
-        // If there's no DialogFragment, we're either starting afresh
-        // or we didn't make it to PlaylistDialog or DownloadDialog before the orientation change
         if (getSupportFragmentManager().getFragments().isEmpty()) {
-            // Start over from scratch
             handleUrl(currentUrl);
         }
     }
@@ -215,7 +196,6 @@ public class RouterActivity extends AppCompatActivity {
 
     @Override
     public void finish() {
-        // allow the activity to recreate in case orientation changes
         if (!isChangingConfigurations()) {
             super.finish();
         }
@@ -234,10 +214,8 @@ public class RouterActivity extends AppCompatActivity {
                             currentService = NewPipe.getService(currentServiceId);
                         }
 
-                        // return whether the url was found to be supported or not
                         return currentLinkType != LinkType.NONE;
                     } catch (final ExtractionException e) {
-                        // this can be reached only when the url is completely unsupported
                         return false;
                     }
                 })
@@ -254,15 +232,9 @@ public class RouterActivity extends AppCompatActivity {
                         null, url))));
     }
 
-    /**
-     * @param context the context. It will be {@code finish()}ed at the end of the handling if it is
-     *                an instance of {@link RouterActivity}.
-     * @param errorInfo the error information
-     */
     private static void handleError(final Context context, final ErrorInfo errorInfo) {
         if (errorInfo.getRecaptchaUrl() != null) {
             Toast.makeText(context, R.string.recaptcha_request_toast, Toast.LENGTH_LONG).show();
-            // Starting ReCaptcha Challenge Activity
             final Intent intent = new Intent(context, ReCaptchaActivity.class);
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             intent.putExtra(ReCaptchaActivity.RECAPTCHA_URL_EXTRA, errorInfo.getRecaptchaUrl());
@@ -270,8 +242,6 @@ public class RouterActivity extends AppCompatActivity {
         } else if (errorInfo.isReportable()) {
             ErrorUtil.createNotification(context, errorInfo);
         } else {
-            // this exception does not usually indicate a problem that should be reported,
-            // so just show a toast instead of the notification
             Toast.makeText(context, errorInfo.getMessage(context), Toast.LENGTH_LONG).show();
         }
 
@@ -289,7 +259,7 @@ public class RouterActivity extends AppCompatActivity {
                 .setPositiveButton(R.string.open_in_browser,
                         (dialog, which) -> ShareUtils.openUrlInBrowser(this, url))
                 .setNegativeButton(R.string.share,
-                        (dialog, which) -> ShareUtils.shareText(this, "", url)) // no subject
+                        (dialog, which) -> ShareUtils.shareText(this, "", url))
                 .setNeutralButton(R.string.cancel, null)
                 .setOnDismissListener(dialog -> finish())
                 .show();
@@ -299,12 +269,17 @@ public class RouterActivity extends AppCompatActivity {
         final SharedPreferences preferences = PreferenceManager
                 .getDefaultSharedPreferences(this);
 
+        if (currentLinkType == LinkType.STREAM
+                && preferences.getBoolean(PREF_DIRECT_SHARE_DOWNLOAD, true)) {
+            handleChoice(getString(R.string.download_key));
+            return;
+        }
+
         final ChoiceAvailabilityChecker choiceChecker = new ChoiceAvailabilityChecker(
                 getChoicesForService(currentService, currentLinkType),
                 preferences.getString(getString(R.string.preferred_open_action_key),
                         getString(R.string.preferred_open_action_default)));
 
-        // Check for non-player related choices
         if (choiceChecker.isAvailableAndSelected(
                 R.string.show_info_key,
                 R.string.download_key,
@@ -312,7 +287,7 @@ public class RouterActivity extends AppCompatActivity {
             handleChoice(choiceChecker.getSelectedChoiceKey());
             return;
         }
-        // Check if the choice is player related
+
         if (choiceChecker.isAvailableAndSelected(
                 R.string.video_player_key,
                 R.string.background_player_key,
@@ -345,7 +320,6 @@ public class RouterActivity extends AppCompatActivity {
 
             final var capabilities = currentService.getServiceInfo().getMediaCapabilities();
 
-            // Check if the service supports the choice
             if ((isVideoPlayerSelected && capabilities.contains(VIDEO))
                     || (isAudioPlayerSelected && capabilities.contains(AUDIO))
                     || (isEnqueueSelected && (capabilities.contains(VIDEO)
@@ -357,7 +331,6 @@ public class RouterActivity extends AppCompatActivity {
             return;
         }
 
-        // Default / Ask always
         final List<AdapterChoiceItem> availableChoices = choiceChecker.getAvailableChoices();
         switch (availableChoices.size()) {
             case 1:
@@ -372,9 +345,6 @@ public class RouterActivity extends AppCompatActivity {
         }
     }
 
-    /**
-     * This is a helper class for checking if the choices are available and/or selected.
-     */
     class ChoiceAvailabilityChecker {
         private final List<AdapterChoiceItem> availableChoices;
         private final String selectedChoiceKey;
@@ -400,11 +370,9 @@ public class RouterActivity extends AppCompatActivity {
 
         public boolean isAvailableAndSelected(@StringRes final int wantedKey) {
             final String wanted = getString(wantedKey);
-            // Check if the wanted option is selected
             if (!selectedChoiceKey.equals(wanted)) {
                 return false;
             }
-            // Check if it's available
             return availableChoices.stream().anyMatch(item -> wanted.equals(item.key));
         }
     }
@@ -426,7 +394,6 @@ public class RouterActivity extends AppCompatActivity {
 
             handleChoice(choice.key);
 
-            // open future streams always like this one, because "always" button was used by user
             if (which == DialogInterface.BUTTON_POSITIVE) {
                 preferences.edit()
                         .putString(getString(R.string.preferred_open_action_key), choice.key)
@@ -525,7 +492,7 @@ public class RouterActivity extends AppCompatActivity {
                 R.drawable.ic_picture_in_picture);
 
         final List<AdapterChoiceItem> returnedItems = new ArrayList<>();
-        returnedItems.add(showInfo); // Always present
+        returnedItems.add(showInfo);
 
         final var capabilities = service.getServiceInfo().getMediaCapabilities();
 
@@ -538,30 +505,21 @@ public class RouterActivity extends AppCompatActivity {
                 returnedItems.add(backgroundPlayer);
             }
 
-            // Enqueue is only shown if the current queue is not empty.
-            // However, if the playqueue or the player is cleared after this item was chosen and
-            // while the item is extracted, it will automatically fall back to background player.
             if (PlayerHolder.getInstance().getQueueSize() > 0) {
                 returnedItems.add(new AdapterChoiceItem(getString(R.string.enqueue_key),
                         getString(R.string.enqueue_stream), R.drawable.ic_add));
             }
 
             if (linkType == LinkType.STREAM) {
-                // download is redundant for linkType CHANNEL AND PLAYLIST
-                // (till playlist downloading is not supported )
                 returnedItems.add(new AdapterChoiceItem(getString(R.string.download_key),
                         getString(R.string.download),
                         R.drawable.ic_file_download));
 
-                // Add to playlist is not necessary for CHANNEL and PLAYLIST linkType
-                // since those can not be added to a playlist
                 returnedItems.add(new AdapterChoiceItem(getString(R.string.add_to_playlist_key),
                         getString(R.string.add_to_playlist),
                         R.drawable.ic_playlist_add));
             }
         } else {
-            // LinkType.NONE is never present because it's filtered out before
-            // channels and playlist can be played as they contain a list of videos
             final SharedPreferences preferences = PreferenceManager
                     .getDefaultSharedPreferences(this);
             final boolean isExtVideoEnabled = preferences.getBoolean(
@@ -637,8 +595,6 @@ public class RouterActivity extends AppCompatActivity {
             return;
         }
 
-        // stop and bypass FetcherService if InfoScreen was selected since
-        // StreamDetailFragment can fetch data itself
         if (selectedChoiceKey.equals(getString(R.string.show_info_key))
                 || canHandleChoiceLikeShowInfo(selectedChoiceKey)) {
             disposables.add(Observable
@@ -668,22 +624,14 @@ public class RouterActivity extends AppCompatActivity {
         if (!selectedChoiceKey.equals(getString(R.string.video_player_key))) {
             return false;
         }
-        // "video player" can be handled like "show info" (because VideoDetailFragment can load
-        // the stream instead of FetcherService) when...
-
-        // ...Autoplay is enabled
         if (!PlayerHelper.isAutoplayAllowedByUser(getThemeWrapperContext())) {
             return false;
         }
-
         final boolean isExtVideoEnabled = PreferenceManager.getDefaultSharedPreferences(this)
                 .getBoolean(getString(R.string.use_external_video_player_key), false);
-        // ...it's not done via an external player
         if (isExtVideoEnabled) {
             return false;
         }
-
-        // ...the player is not running or in normal Video-mode/type
         final PlayerType playerType = PlayerHolder.getInstance().getType();
         return playerType == null || playerType == PlayerType.MAIN;
     }
@@ -730,20 +678,12 @@ public class RouterActivity extends AppCompatActivity {
             disposables.clear();
         }
 
-        /**
-         * @return the activity context, if there is one and the activity is not finishing
-         */
         private Optional<AppCompatActivity> getActivityContext() {
             return Optional.ofNullable(weakContext)
                     .map(Reference::get)
                     .filter(context -> !context.isFinishing());
         }
 
-        // guard against IllegalStateException in calling DialogFragment.show() whilst in background
-        // (which could happen, say, when the user pressed the home button while waiting for
-        // the network request to return) when it internally calls FragmentTransaction.commit()
-        // after the FragmentManager has saved its states (isStateSaved() == true)
-        // (ref: https://stackoverflow.com/a/39813506)
         private void runOnVisible(final Consumer<AppCompatActivity> runnable) {
             getActivityContext().ifPresentOrElse(context -> {
                 if (getLifecycle().getCurrentState().isAtLeast(Lifecycle.State.STARTED)) {
@@ -765,35 +705,26 @@ public class RouterActivity extends AppCompatActivity {
                             );
                         }
                     });
-                    // this trick doesn't seem to work on Android 10+ (API 29)
-                    // which places restrictions on starting activities from the background
                     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
                             && !context.isChangingConfigurations()) {
-                        // try to bring the activity back to front if minimised
                         final Intent i = new Intent(context, RouterActivity.class);
                         i.setFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
                         startActivity(i);
                     }
                 }
 
-            }, () ->
-                // this branch is executed if there is no activity context
-                inFlight(false)
-            );
+            }, () -> inFlight(false));
         }
 
         <T> Single<T> pleaseWait(final Single<T> single) {
-            // 'abuse' ambWith() here to cancel the toast for us when the wait is over
             return single.ambWith(Single.create(emitter -> getActivityContext().ifPresent(context ->
                     context.runOnUiThread(() -> {
-                        // Getting the stream info usually takes a moment
-                        // Notifying the user here to ensure that no confusion arises
                         final Toast toast = Toast.makeText(context,
                                 getString(R.string.processing_may_take_a_moment),
                                 Toast.LENGTH_LONG);
                         toast.show();
                         emitter.setCancellable(toast::cancel);
-            }))));
+                    }))));
         }
 
         @SuppressLint("CheckResult")
@@ -801,22 +732,20 @@ public class RouterActivity extends AppCompatActivity {
             inFlight(true);
             final LoadingDialog loadingDialog = new LoadingDialog(R.string.loading_metadata_title);
             loadingDialog.show(getParentFragmentManager(), "loadingDialog");
-            disposables.add(ExtractorHelper.getStreamInfo(currentServiceId, currentUrl, true)
+            disposables.add(ExtractorHelper.getStreamInfo(currentServiceId, currentUrl, false)
                     .subscribeOn(Schedulers.io())
                     .observeOn(AndroidSchedulers.mainThread())
-                    .compose(this::pleaseWait)
                     .subscribe(result ->
                         runOnVisible(ctx -> {
                             loadingDialog.dismiss();
                             final FragmentManager fm = ctx.getSupportFragmentManager();
                             final DownloadDialog downloadDialog = new DownloadDialog(ctx, result);
-                            // dismiss listener to be handled by FragmentManager
                             downloadDialog.show(fm, "downloadDialog");
-                        }
-                        ), throwable -> runOnVisible(ctx -> {
-                        loadingDialog.dismiss();
-                        ((RouterActivity) ctx).showUnsupportedUrlDialog(currentUrl);
-                    })));
+                        }),
+                        throwable -> runOnVisible(ctx -> {
+                            loadingDialog.dismiss();
+                            ((RouterActivity) ctx).showUnsupportedUrlDialog(currentUrl);
+                        })));
         }
 
         private void openAddToPlaylistDialog(final int currentServiceId, final String currentUrl) {
@@ -830,7 +759,6 @@ public class RouterActivity extends AppCompatActivity {
                                     PlaylistDialog.createCorrespondingDialog(context,
                                             List.of(new StreamEntity(info)),
                                             playlistDialog -> runOnVisible(ctx -> {
-                                                // dismiss listener to be handled by FragmentManager
                                                 final FragmentManager fm =
                                                         ctx.getSupportFragmentManager();
                                                 playlistDialog.show(fm, "addToPlaylistDialog");
@@ -967,7 +895,6 @@ public class RouterActivity extends AppCompatActivity {
                     break;
             }
 
-
             if (single != null) {
                 final UserAction finalUserAction = userAction;
                 final Consumer<Info> resultHandler = getResultHandler(choice);
@@ -1016,7 +943,7 @@ public class RouterActivity extends AppCompatActivity {
                     if (playableTab.isPresent()) {
                         playQueue = new ChannelTabPlayQueue(info.getServiceId(), playableTab.get());
                     } else {
-                        return; // there is no playable tab
+                        return;
                     }
                 } else if (info instanceof PlaylistInfo) {
                     playQueue = new PlaylistPlayQueue((PlaylistInfo) info);
@@ -1057,18 +984,12 @@ public class RouterActivity extends AppCompatActivity {
         }
     }
 
-    /*//////////////////////////////////////////////////////////////////////////
-    // Utils
-    //////////////////////////////////////////////////////////////////////////*/
-
     @Nullable
     private String getUrl(final Intent intent) {
         String foundUrl = null;
         if (intent.getData() != null) {
-            // Called from another app
             foundUrl = intent.getData().toString();
         } else if (intent.getStringExtra(Intent.EXTRA_TEXT) != null) {
-            // Called from the share menu
             final String extraText = intent.getStringExtra(Intent.EXTRA_TEXT);
             foundUrl = UrlFinder.firstUrlFromInput(extraText);
         }
