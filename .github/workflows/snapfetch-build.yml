@@ -18,10 +18,10 @@ jobs:
           cache: 'gradle'
 
       - name: Build SnapFetch APK
-        run: ./gradlew assembleDebug --stacktrace
+        run: ./gradlew assembleContinuous --stacktrace
 
       - name: Upload SnapFetch APK
         uses: actions/upload-artifact@v4
         with:
           name: SnapFetch-APK
-          path: app/build/outputs/apk/debug/*.apk
+          path: app/build/outputs/apk/continuous/*.apk
