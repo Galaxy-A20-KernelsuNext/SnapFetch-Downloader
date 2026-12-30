@@ -4,7 +4,7 @@
     android:title="@string/settings_category_appearance_title">
 
     <ListPreference
-        android:defaultValue="@string/default_theme_value"
+        android:defaultValue="@string/dark_theme_key"
         android:entries="@array/theme_description_list"
         android:entryValues="@array/theme_values_list"
         android:key="@string/theme_key"
@@ -59,7 +59,7 @@
         app:iconSpaceReserved="false" />
 
     <SwitchPreferenceCompat
-        android:defaultValue="false"
+        android:defaultValue="true"
         android:key="@string/main_tabs_position_key"
         android:summary="@string/main_tabs_position_summary"
         android:title="@string/main_tabs_position_title"
