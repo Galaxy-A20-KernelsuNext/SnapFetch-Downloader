@@ -42,6 +42,7 @@ import com.google.android.material.bottomsheet.BottomSheetBehavior;
 
 import org.schabi.newpipe.databinding.ActivityMainBinding;
 import org.schabi.newpipe.databinding.ToolbarLayoutBinding;
+import org.schabi.newpipe.download.SnapFetchBrowserFragment;
 import org.schabi.newpipe.error.ErrorUtil;
 import org.schabi.newpipe.extractor.StreamingService;
 import org.schabi.newpipe.extractor.comments.CommentsInfoItem;
@@ -79,6 +80,7 @@ public class MainActivity extends AppCompatActivity {
     public static final String KEY_IS_IN_BACKGROUND = "is_in_background";
     public static final String PREF_ACCENT_COLOR = "snapfetch_accent_color";
     public static final String DEFAULT_ACCENT_HEX = "#E51937";
+    public static final String EXTRA_OPEN_BROWSER_URL = "snapfetch_open_browser_url";
     private static final int MENU_ID_PASTE_URL = 9901;
 
     private ActivityMainBinding mainBinding;
@@ -213,8 +215,8 @@ public class MainActivity extends AppCompatActivity {
                 NavigationHelper.openFeedFragment(fm);
                 return true;
             } else if (id == R.id.nav_browser) {
-                openSnapBrowserOrPrompt();
-                return false;
+                openSnapBrowser(null);
+                return true;
             } else if (id == R.id.nav_downloads) {
                 NavigationHelper.openDownloads(this);
                 return false;
@@ -226,8 +228,20 @@ public class MainActivity extends AppCompatActivity {
         });
     }
 
-    private void openSnapBrowserOrPrompt() {
-        showPasteUrlDialog();
+    private void openSnapBrowser(@Nullable final String url) {
+        final FragmentManager fm = getSupportFragmentManager();
+        final Fragment existing = fm.findFragmentById(R.id.fragment_holder);
+        if (existing instanceof SnapFetchBrowserFragment) {
+            if (!TextUtils.isEmpty(url)) {
+                ((SnapFetchBrowserFragment) existing).loadUrlInput(url);
+            }
+            return;
+        }
+        fm.beginTransaction()
+                .replace(R.id.fragment_holder, SnapFetchBrowserFragment.newInstance(url),
+                        "SNAP_BROWSER")
+                .addToBackStack("SNAP_BROWSER")
+                .commit();
     }
 
     private void showPasteUrlDialog() {
@@ -250,7 +264,7 @@ public class MainActivity extends AppCompatActivity {
         }
 
         final EditText input = new EditText(this);
-        input.setHint("Paste YouTube / video link here...");
+        input.setHint("Paste YouTube / social / video link...");
         input.setSingleLine(true);
         if (!prefill.isEmpty()) {
             input.setText(prefill);
@@ -487,7 +501,8 @@ public class MainActivity extends AppCompatActivity {
 
     private void initFragments() {
         StateSaver.clearStateFiles();
-        if (getIntent() != null && getIntent().hasExtra(Constants.KEY_LINK_TYPE)) {
+        if (getIntent() != null && (getIntent().hasExtra(Constants.KEY_LINK_TYPE)
+                || getIntent().hasExtra(EXTRA_OPEN_BROWSER_URL))) {
             if (getSupportFragmentManager().getBackStackEntryCount() == 0) {
                 NavigationHelper.openMainFragment(getSupportFragmentManager());
             }
@@ -506,7 +521,10 @@ public class MainActivity extends AppCompatActivity {
                 .findFragmentById(R.id.fragment_holder);
         final boolean isHome = fragment instanceof MainFragment;
         final boolean isSearch = fragment instanceof SearchFragment;
+        final boolean isBrowser = fragment instanceof SnapFetchBrowserFragment;
 
+        toolbarLayoutBinding.getRoot().setVisibility(isBrowser ? View.GONE : View.VISIBLE);
+        mainBinding.snapTopDivider.setVisibility(isBrowser ? View.GONE : View.VISIBLE);
         toolbarLayoutBinding.snapBrandContainer.setVisibility(
                 isHome && !isSearch ? View.VISIBLE : View.GONE);
 
@@ -528,6 +546,8 @@ public class MainActivity extends AppCompatActivity {
             mainBinding.snapBottomNav.setSelectedItemId(R.id.nav_home);
         } else if (fragment instanceof FeedFragment) {
             mainBinding.snapBottomNav.setSelectedItemId(R.id.nav_subs);
+        } else if (isBrowser) {
+            mainBinding.snapBottomNav.setSelectedItemId(R.id.nav_browser);
         }
         updatingNavSelection = false;
         tintToolbarIcons(toolbarLayoutBinding.toolbar.getMenu());
@@ -535,6 +555,10 @@ public class MainActivity extends AppCompatActivity {
 
     private void handleIntent(final Intent intent) {
         try {
+            if (intent.hasExtra(EXTRA_OPEN_BROWSER_URL)) {
+                openSnapBrowser(intent.getStringExtra(EXTRA_OPEN_BROWSER_URL));
+                return;
+            }
             if (intent.hasExtra(Constants.KEY_LINK_TYPE)) {
                 final String url = intent.getStringExtra(Constants.KEY_URL);
                 final int serviceId = intent.getIntExtra(Constants.KEY_SERVICE_ID, 0);
