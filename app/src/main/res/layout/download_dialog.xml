@@ -9,7 +9,6 @@
     android:paddingTop="10dp"
     android:paddingBottom="14dp">
 
-    <!-- Top Drag Handle -->
     <View
         android:id="@+id/snap_drag_handle"
         android:layout_width="40dp"
@@ -18,7 +17,6 @@
         android:layout_marginBottom="12dp"
         android:background="#44888888" />
 
-    <!-- Header Row -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -70,7 +68,6 @@
             android:textStyle="bold" />
     </LinearLayout>
 
-    <!-- Video Preview Card -->
     <androidx.cardview.widget.CardView
         android:id="@+id/snap_preview_card"
         android:layout_width="match_parent"
@@ -135,7 +132,6 @@
         </LinearLayout>
     </androidx.cardview.widget.CardView>
 
-    <!-- Codec Filter Chips -->
     <HorizontalScrollView
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -152,10 +148,9 @@
             android:orientation="horizontal" />
     </HorizontalScrollView>
 
-    <!-- Scrollable Format Grids -->
     <ScrollView
         android:layout_width="match_parent"
-        android:layout_height="0dp"
+        android:layout_height="wrap_content"
         android:layout_weight="1"
         android:clipToPadding="false"
         android:paddingLeft="16dp"
@@ -166,7 +161,6 @@
             android:layout_height="wrap_content"
             android:orientation="vertical">
 
-            <!-- Video Section -->
             <LinearLayout
                 android:id="@+id/snap_video_section_header"
                 android:layout_width="match_parent"
@@ -201,7 +195,6 @@
                 android:columnCount="3"
                 android:useDefaultMargins="false" />
 
-            <!-- Audio Section -->
             <LinearLayout
                 android:id="@+id/snap_audio_section_header"
                 android:layout_width="match_parent"
@@ -236,7 +229,6 @@
                 android:columnCount="2"
                 android:useDefaultMargins="false" />
 
-            <!-- Expandable Filename, Audio Language & Threads Panel -->
             <LinearLayout
                 android:id="@+id/snap_options_panel"
                 android:layout_width="match_parent"
@@ -305,7 +297,6 @@
         </LinearLayout>
     </ScrollView>
 
-    <!-- Bottom Sticky Download Bar -->
     <LinearLayout
         android:id="@+id/snap_bottom_bar"
         android:layout_width="match_parent"
