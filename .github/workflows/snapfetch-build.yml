@@ -5,7 +5,7 @@ on:
 
 jobs:
   build:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -17,11 +17,20 @@ jobs:
           java-version: '21'
           cache: 'gradle'
 
-      - name: Build SnapFetch APK
-        run: ./gradlew assembleContinuous --stacktrace
+      - name: Decode Private Keystore
+        run: |
+          echo "${{ secrets.SIGNING_KEYSTORE_BASE64 }}" | tr -d '\n\r ' | base64 -d > /tmp/snapfetch.jks
+
+      - name: Build Signed SnapFetch APK
+        env:
+          SNAP_KEYSTORE_PATH: /tmp/snapfetch.jks
+          SNAP_STORE_PASS: ${{ secrets.SIGNING_STORE_PASSWORD }}
+          SNAP_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          SNAP_KEY_PASS: ${{ secrets.SIGNING_KEY_PASSWORD }}
+        run: ./gradlew assembleRelease --stacktrace
 
       - name: Upload SnapFetch APK
         uses: actions/upload-artifact@v4
         with:
-          name: SnapFetch-APK
-          path: app/build/outputs/apk/continuous/*.apk
+          name: SnapFetch-Signed-APK
+          path: app/build/outputs/apk/release/*.apk
