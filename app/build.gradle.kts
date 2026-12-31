@@ -57,6 +57,18 @@ configure<ApplicationExtension> {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    signingConfigs {
+        create("snapRelease") {
+            val ksPath = System.getenv("SNAP_KEYSTORE_PATH")
+            if (!ksPath.isNullOrEmpty()) {
+                storeFile = file(ksPath)
+                storePassword = System.getenv("SNAP_STORE_PASS")
+                keyAlias = System.getenv("SNAP_KEY_ALIAS")
+                keyPassword = System.getenv("SNAP_KEY_PASS")
+            }
+        }
+    }
+
     buildTypes {
         debug {
             isDebuggable = true
@@ -65,6 +77,9 @@ configure<ApplicationExtension> {
         }
 
         release {
+            if (!System.getenv("SNAP_KEYSTORE_PATH").isNullOrEmpty()) {
+                signingConfig = signingConfigs.getByName("snapRelease")
+            }
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(
