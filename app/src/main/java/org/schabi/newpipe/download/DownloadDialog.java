@@ -101,6 +101,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
+import io.reactivex.rxjava3.android.schedulers.AndroidSchedulers;
 import io.reactivex.rxjava3.disposables.CompositeDisposable;
 import us.shandian.giga.get.MissionRecoveryInfo;
 import us.shandian.giga.postprocessing.Postprocessing;
@@ -199,6 +200,14 @@ public class DownloadDialog extends DialogFragment implements AdapterView.OnItem
         } catch (final Exception e) {
             return Color.parseColor(MainActivity.DEFAULT_ACCENT_HEX);
         }
+    }
+
+    private static int blendColors(final int base, final int tint, final float ratio) {
+        final float inv = 1f - ratio;
+        final int r = Math.round(Color.red(base) * inv + Color.red(tint) * ratio);
+        final int g = Math.round(Color.green(base) * inv + Color.green(tint) * ratio);
+        final int b = Math.round(Color.blue(base) * inv + Color.blue(tint) * ratio);
+        return Color.rgb(r, g, b);
     }
 
     private static List<VideoStream> collectAllVideoStreams(
@@ -413,13 +422,16 @@ public class DownloadDialog extends DialogFragment implements AdapterView.OnItem
     }
 
     private void applySheetThemeStyling() {
+        final int accent = getAccentColor();
         final boolean isLight = ThemeHelper.isLightThemeSelected(context);
-        final int sheetBgColor = ContextCompat.getColor(context,
+        final int sheetBase = ContextCompat.getColor(context,
                 isLight ? R.color.light_dialog_background_color
                         : R.color.dark_dialog_background_color);
-        final int cardBgColor = ContextCompat.getColor(context,
+        final int cardBase = ContextCompat.getColor(context,
                 isLight ? R.color.light_card_item_contrast_color
                         : R.color.dark_card_item_contrast_color);
+        final int sheetBgColor = blendColors(sheetBase, accent, isLight ? 0.03f : 0.04f);
+        final int cardBgColor = blendColors(cardBase, accent, isLight ? 0.05f : 0.06f);
 
         final float topRadius = dpToPx(24);
         final GradientDrawable sheetDrawable = new GradientDrawable();
@@ -434,7 +446,7 @@ public class DownloadDialog extends DialogFragment implements AdapterView.OnItem
         dialogBinding.snapBtnThumb.setBackground(roundedDrawable(cardBgColor, dpToPx(10)));
         dialogBinding.snapBtnSub.setBackground(roundedDrawable(cardBgColor, dpToPx(10)));
         dialogBinding.snapTuneBtn.setBackground(roundedDrawable(cardBgColor, dpToPx(14)));
-        dialogBinding.snapDownloadBtn.setBackground(roundedDrawable(getAccentColor(), dpToPx(14)));
+        dialogBinding.snapDownloadBtn.setBackground(roundedDrawable(accent, dpToPx(14)));
     }
 
     private void setupPreviewHeader() {
@@ -500,9 +512,9 @@ public class DownloadDialog extends DialogFragment implements AdapterView.OnItem
 
         final int accent = getAccentColor();
         final boolean isLight = ThemeHelper.isLightThemeSelected(context);
-        final int unselectedBg = ContextCompat.getColor(context,
-                isLight ? R.color.light_card_item_contrast_color
-                        : R.color.dark_card_item_contrast_color);
+        final int unselectedBg = isLight
+                ? Color.argb(20, Color.red(accent), Color.green(accent), Color.blue(accent))
+                : Color.argb(30, Color.red(accent), Color.green(accent), Color.blue(accent));
         final int unselectedText = isLight ? Color.parseColor("#1F2937") : Color.parseColor("#E5E7EB");
 
         for (final String codec : codecs) {
@@ -602,9 +614,10 @@ public class DownloadDialog extends DialogFragment implements AdapterView.OnItem
                                       final boolean isSelected) {
         final int accent = getAccentColor();
         final boolean isLight = ThemeHelper.isLightThemeSelected(context);
-        final int cardBg = isSelected ? accent : ContextCompat.getColor(context,
+        final int baseCard = ContextCompat.getColor(context,
                 isLight ? R.color.light_card_item_contrast_color
                         : R.color.dark_card_item_contrast_color);
+        final int cardBg = isSelected ? accent : blendColors(baseCard, accent, 0.05f);
         final int primaryText = isSelected ? Color.WHITE
                 : (isLight ? Color.parseColor("#111827") : Color.parseColor("#F3F4F6"));
         final int secondaryText = isSelected ? Color.parseColor("#F3F4F6")
@@ -643,9 +656,15 @@ public class DownloadDialog extends DialogFragment implements AdapterView.OnItem
         card.addView(topRow);
 
         final TextView sizeView = new TextView(context);
-        final long totalBytes = getTotalVideoBytes(realIdx);
+        final long exactBytes = getTotalVideoBytes(realIdx);
         final String fmtSuffix = vs.getFormat() != null ? vs.getFormat().getName() : "";
-        final String sizeStr = totalBytes > 0 ? formatBytes(totalBytes) : fmtSuffix;
+        final String sizeStr;
+        if (exactBytes > 0) {
+            sizeStr = formatBytes(exactBytes);
+        } else {
+            final long estBytes = estimateVideoBytes(vs, realIdx);
+            sizeStr = estBytes > 0 ? "~" + formatBytes(estBytes) : fmtSuffix;
+        }
         sizeView.setText(sizeStr);
         sizeView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         sizeView.setTextColor(secondaryText);
@@ -667,9 +686,10 @@ public class DownloadDialog extends DialogFragment implements AdapterView.OnItem
                                       final boolean isLastBest) {
         final int accent = getAccentColor();
         final boolean isLight = ThemeHelper.isLightThemeSelected(context);
-        final int cardBg = isSelected ? accent : ContextCompat.getColor(context,
+        final int baseCard = ContextCompat.getColor(context,
                 isLight ? R.color.light_card_item_contrast_color
                         : R.color.dark_card_item_contrast_color);
+        final int cardBg = isSelected ? accent : blendColors(baseCard, accent, 0.05f);
         final int primaryText = isSelected ? Color.WHITE
                 : (isLight ? Color.parseColor("#111827") : Color.parseColor("#F3F4F6"));
         final int secondaryText = isSelected ? Color.parseColor("#F3F4F6")
@@ -700,7 +720,7 @@ public class DownloadDialog extends DialogFragment implements AdapterView.OnItem
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         topRow.addView(titleView);
 
-        final String tagLabel = isLastBest || as.getAverageBitrate() >= 140 ? "BEST"
+        final String tagLabel = isLastBest || as.getAverageBitrate() >= 120 ? "BEST"
                 : (as.getAverageBitrate() >= 96 ? "HQ" : "LITE");
         final int tagBg = isSelected ? Color.parseColor("#38FFFFFF")
                 : ("BEST".equals(tagLabel) ? Color.parseColor("#241FA968")
@@ -719,9 +739,15 @@ public class DownloadDialog extends DialogFragment implements AdapterView.OnItem
 
         card.addView(topRow);
 
-        final long bytes = getWrappedAudioStreams().getSizeInBytes(idx);
-        final String sizePart = bytes > 0 ? formatBytes(bytes) + " • " : "";
-        final String coverPart = fmt == MediaFormat.M4A ? "M4A • Cover Art" : fmtLabel;
+        final long exactBytes = getWrappedAudioStreams().getSizeInBytes(idx);
+        final String sizePart;
+        if (exactBytes > 0) {
+            sizePart = formatBytes(exactBytes) + " • ";
+        } else {
+            final long estBytes = estimateAudioBytes(as);
+            sizePart = estBytes > 0 ? "~" + formatBytes(estBytes) + " • " : "";
+        }
+        final String coverPart = fmt == MediaFormat.M4A ? "Cover Art" : fmtLabel;
 
         final TextView subView = new TextView(context);
         subView.setText(sizePart + coverPart);
@@ -744,11 +770,63 @@ public class DownloadDialog extends DialogFragment implements AdapterView.OnItem
             return 0;
         }
         long total = wrappedVideoStreams.getSizeInBytes(videoIdx);
+        if (total <= 0) {
+            return 0;
+        }
         final SecondaryStreamHelper<AudioStream> sec = videoSecondaryStreams.get(videoIdx);
-        if (sec != null && sec.getSizeInBytes() > 0 && total > 0) {
+        if (sec != null && sec.getSizeInBytes() > 0) {
             total += sec.getSizeInBytes();
         }
         return total;
+    }
+
+    private long estimateVideoBytes(@NonNull final VideoStream vs, final int videoIdx) {
+        final long dur = currentInfo != null ? currentInfo.getDuration() : 0;
+        if (dur <= 0) {
+            return 0;
+        }
+        long bps = vs.getBitrate();
+        if (bps <= 0) {
+            final int h = parseHeight(vs);
+            if (h >= 2160) {
+                bps = 12_000_000L;
+            } else if (h >= 1440) {
+                bps = 7_000_000L;
+            } else if (h >= 1080) {
+                bps = 3_200_000L;
+            } else if (h >= 720) {
+                bps = 1_600_000L;
+            } else if (h >= 480) {
+                bps = 850_000L;
+            } else if (h >= 360) {
+                bps = 500_000L;
+            } else if (h >= 240) {
+                bps = 280_000L;
+            } else {
+                bps = 140_000L;
+            }
+        } else if (bps < 20_000L) {
+            bps *= 1000L;
+        }
+        long audioBps = 0;
+        final SecondaryStreamHelper<AudioStream> sec = videoSecondaryStreams.get(videoIdx);
+        if (sec != null && sec.getStream() != null) {
+            final int ab = sec.getStream().getAverageBitrate();
+            audioBps = (ab > 0 ? ab : 128) * 1000L;
+        }
+        return ((bps + audioBps) * dur) / 8L;
+    }
+
+    private long estimateAudioBytes(@NonNull final AudioStream as) {
+        final long dur = currentInfo != null ? currentInfo.getDuration() : 0;
+        if (dur <= 0) {
+            return 0;
+        }
+        long kbps = as.getAverageBitrate();
+        if (kbps <= 0) {
+            kbps = 128;
+        }
+        return (kbps * 1000L * dur) / 8L;
     }
 
     private static String shortCodecTag(@Nullable final String rawCodec,
@@ -1000,15 +1078,15 @@ public class DownloadDialog extends DialogFragment implements AdapterView.OnItem
     private void fetchStreamsSize() {
         disposables.clear();
         disposables.add(StreamInfoWrapper.fetchMoreInfoForWrapper(wrappedVideoStreams)
+                .observeOn(AndroidSchedulers.mainThread())
                 .subscribe(result -> rebuildGrids(),
-                        throwable -> ErrorUtil.showSnackbar(context,
-                                new ErrorInfo(throwable, UserAction.DOWNLOAD_OPEN_DIALOG,
-                                        "Downloading video stream size", currentInfo))));
+                        throwable -> {
+                        }));
         disposables.add(StreamInfoWrapper.fetchMoreInfoForWrapper(getWrappedAudioStreams())
+                .observeOn(AndroidSchedulers.mainThread())
                 .subscribe(result -> rebuildGrids(),
-                        throwable -> ErrorUtil.showSnackbar(context,
-                                new ErrorInfo(throwable, UserAction.DOWNLOAD_OPEN_DIALOG,
-                                        "Downloading audio stream size", currentInfo))));
+                        throwable -> {
+                        }));
     }
 
     @Override
