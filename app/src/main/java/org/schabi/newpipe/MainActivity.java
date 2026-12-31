@@ -92,6 +92,18 @@ public class MainActivity extends AppCompatActivity {
 
     @Override
     protected void onCreate(final Bundle savedInstanceState) {
+        sharedPreferences = PreferenceManager.getDefaultSharedPreferences(this);
+        sharedPrefEditor = sharedPreferences.edit();
+
+        if (!sharedPreferences.getBoolean("snapfetch_defaults_v2", false)) {
+            sharedPrefEditor
+                    .putBoolean("snapfetch_defaults_v2", true)
+                    .putString(getString(R.string.list_view_mode_key),
+                            getString(R.string.list_view_mode_card_key))
+                    .putString(getString(R.string.content_country_key), "BD")
+                    .apply();
+        }
+
         Localization.migrateAppLanguageSettingIfNecessary(getApplicationContext());
         ThemeHelper.setDayNightMode(this);
         ThemeHelper.setTheme(this, ServiceHelper.getSelectedServiceId(this));
@@ -107,8 +119,6 @@ public class MainActivity extends AppCompatActivity {
         }
 
         super.onCreate(savedInstanceState);
-        sharedPreferences = PreferenceManager.getDefaultSharedPreferences(this);
-        sharedPrefEditor = sharedPreferences.edit();
 
         mainBinding = ActivityMainBinding.inflate(getLayoutInflater());
         toolbarLayoutBinding = mainBinding.toolbarLayout;
@@ -197,7 +207,7 @@ public class MainActivity extends AppCompatActivity {
         mainBinding.snapBottomNav.setItemIconTintList(navColors);
         mainBinding.snapBottomNav.setItemTextColor(navColors);
         mainBinding.snapBottomNav.setItemActiveIndicatorColor(
-                ColorStateList.valueOf(Color.argb(30,
+                ColorStateList.valueOf(Color.argb(26,
                         Color.red(accent), Color.green(accent), Color.blue(accent))));
     }
 
@@ -528,13 +538,16 @@ public class MainActivity extends AppCompatActivity {
         toolbarLayoutBinding.snapBrandContainer.setVisibility(
                 isHome && !isSearch ? View.VISIBLE : View.GONE);
 
+        final float d = getResources().getDisplayMetrics().density;
         if (isHome) {
             getSupportActionBar().setDisplayHomeAsUpEnabled(false);
             getSupportActionBar().setDisplayShowTitleEnabled(false);
             toolbarLayoutBinding.toolbar.setNavigationIcon(null);
+            toolbarLayoutBinding.toolbar.setContentInsetsRelative((int) (14 * d), (int) (8 * d));
         } else {
             getSupportActionBar().setDisplayShowTitleEnabled(true);
             getSupportActionBar().setDisplayHomeAsUpEnabled(true);
+            toolbarLayoutBinding.toolbar.setContentInsetsRelative((int) (4 * d), (int) (8 * d));
             toolbarLayoutBinding.toolbar.setNavigationOnClickListener(v -> onHomeButtonPressed());
         }
 
