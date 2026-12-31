@@ -30,34 +30,28 @@ import org.schabi.newpipe.BaseFragment;
 import org.schabi.newpipe.MainActivity;
 import org.schabi.newpipe.R;
 import org.schabi.newpipe.databinding.FragmentMainBinding;
-import org.schabi.newpipe.error.ErrorInfo;
 import org.schabi.newpipe.error.ErrorUtil;
-import org.schabi.newpipe.error.UserAction;
-import org.schabi.newpipe.extractor.NewPipe;
-import org.schabi.newpipe.extractor.StreamingService;
+import org.schabi.newpipe.local.bookmark.BookmarkFragment;
 import org.schabi.newpipe.local.playlist.LocalPlaylistFragment;
+import org.schabi.newpipe.local.subscription.SubscriptionFragment;
 import org.schabi.newpipe.settings.tabs.Tab;
-import org.schabi.newpipe.util.KioskTranslator;
 import org.schabi.newpipe.util.NavigationHelper;
 import org.schabi.newpipe.util.ServiceHelper;
 import org.schabi.newpipe.util.ThemeHelper;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 
 public class MainFragment extends BaseFragment {
     private FragmentMainBinding binding;
     private SelectedTabsPagerAdapter pagerAdapter;
 
-    private final List<Tab> tabsList = new ArrayList<>();
-    private final List<String> tabLabels = new ArrayList<>();
+    private final List<HomeTabSpec> tabSpecs = new ArrayList<>();
     private final List<TextView> pillViews = new ArrayList<>();
     private int selectedIndex = 0;
 
     private SharedPreferences prefs;
-    private boolean youtubeRestrictedModeEnabled;
-    private String youtubeRestrictedModeEnabledKey;
+    private String lastCountry = "";
 
     @Override
     public void onCreate(final Bundle savedInstanceState) {
@@ -65,8 +59,7 @@ public class MainFragment extends BaseFragment {
         setHasOptionsMenu(true);
 
         prefs = PreferenceManager.getDefaultSharedPreferences(requireContext());
-        youtubeRestrictedModeEnabledKey = getString(R.string.youtube_restricted_mode_enabled);
-        youtubeRestrictedModeEnabled = prefs.getBoolean(youtubeRestrictedModeEnabledKey, false);
+        lastCountry = prefs.getString(getString(R.string.content_country_key), "BD");
     }
 
     @Override
@@ -96,9 +89,9 @@ public class MainFragment extends BaseFragment {
     @Override
     public void onResume() {
         super.onResume();
-        final boolean newRestricted = prefs.getBoolean(youtubeRestrictedModeEnabledKey, false);
-        if (youtubeRestrictedModeEnabled != newRestricted) {
-            youtubeRestrictedModeEnabled = newRestricted;
+        final String curCountry = prefs.getString(getString(R.string.content_country_key), "BD");
+        if (!curCountry.equals(lastCountry)) {
+            lastCountry = curCountry;
             setupTabs();
         } else {
             applyPillsBarTheme();
@@ -148,74 +141,18 @@ public class MainFragment extends BaseFragment {
     }
 
     private void setupTabs() {
-        tabsList.clear();
-        tabLabels.clear();
+        tabSpecs.clear();
+        tabSpecs.add(new HomeTabSpec("For you", "explore:foryou"));
+        tabSpecs.add(new HomeTabSpec("Music", "explore:music"));
+        tabSpecs.add(new HomeTabSpec("News", "explore:news"));
+        tabSpecs.add(new HomeTabSpec("Tech", "explore:tech"));
+        tabSpecs.add(new HomeTabSpec("Sports", "explore:sports"));
+        tabSpecs.add(new HomeTabSpec("Live", "live"));
+        tabSpecs.add(new HomeTabSpec("Subscriptions", "subs"));
+        tabSpecs.add(new HomeTabSpec("Saved", "saved"));
 
-        final Context ctx = requireContext();
-        final int serviceId = ServiceHelper.getSelectedServiceId(ctx);
-
-        try {
-            final StreamingService service = NewPipe.getService(serviceId);
-            final List<String> kiosks = new ArrayList<>(
-                    service.getKioskList().getAvailableKiosks());
-
-            String trendingId = null;
-            for (final String ks : kiosks) {
-                if (ks == null) {
-                    continue;
-                }
-                final String lower = ks.toLowerCase(Locale.ROOT);
-                if ("trending".equals(lower)
-                        || (lower.contains("trending")
-                        && !lower.contains("music")
-                        && !lower.contains("gaming")
-                        && !lower.contains("movie")
-                        && !lower.contains("podcast"))) {
-                    trendingId = ks;
-                    break;
-                }
-            }
-
-            if (trendingId != null) {
-                tabsList.add(new Tab.KioskTab(serviceId, trendingId));
-            } else {
-                tabsList.add(new Tab.DefaultKioskTab());
-            }
-            tabLabels.add("For you");
-
-            for (final String ks : kiosks) {
-                if (ks == null || ks.equals(trendingId)) {
-                    continue;
-                }
-                final String lower = ks.toLowerCase(Locale.ROOT);
-                if (lower.contains("gaming") || lower.contains("podcast")) {
-                    continue;
-                }
-                tabsList.add(new Tab.KioskTab(serviceId, ks));
-                if (lower.contains("music")) {
-                    tabLabels.add("Music");
-                } else if (lower.contains("movie")) {
-                    tabLabels.add("Movies");
-                } else if ("live".equals(lower)) {
-                    tabLabels.add("Live");
-                } else {
-                    tabLabels.add(KioskTranslator.getTranslatedKioskName(ks, ctx));
-                }
-            }
-        } catch (final Exception e) {
-            tabsList.add(new Tab.DefaultKioskTab());
-            tabLabels.add("For you");
-        }
-
-        tabsList.add(new Tab.SubscriptionsTab());
-        tabLabels.add("Subscriptions");
-
-        tabsList.add(new Tab.BookmarksTab());
-        tabLabels.add("Saved");
-
-        if (pagerAdapter == null || !pagerAdapter.sameTabs(tabsList)) {
-            pagerAdapter = new SelectedTabsPagerAdapter(ctx, getChildFragmentManager(), tabsList);
-        }
+        pagerAdapter = new SelectedTabsPagerAdapter(
+                requireContext(), getChildFragmentManager(), tabSpecs);
 
         binding.pager.setAdapter(null);
         binding.pager.setAdapter(pagerAdapter);
@@ -234,10 +171,10 @@ public class MainFragment extends BaseFragment {
         pillViews.clear();
 
         final Context ctx = requireContext();
-        for (int i = 0; i < tabLabels.size(); i++) {
+        for (int i = 0; i < tabSpecs.size(); i++) {
             final int pos = i;
             final TextView pill = new TextView(ctx);
-            pill.setText(tabLabels.get(i));
+            pill.setText(tabSpecs.get(i).label);
             pill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
             pill.setTypeface(null, Typeface.BOLD);
             pill.setGravity(Gravity.CENTER);
@@ -347,39 +284,52 @@ public class MainFragment extends BaseFragment {
         }
     }
 
+    private static final class HomeTabSpec {
+        final String label;
+        final String type;
+
+        HomeTabSpec(final String label, final String type) {
+            this.label = label;
+            this.type = type;
+        }
+    }
+
     public static final class SelectedTabsPagerAdapter
             extends FragmentStatePagerAdapterMenuWorkaround {
         private final Context context;
-        private final List<Tab> internalTabsList;
+        private final List<HomeTabSpec> specs;
         private final List<LocalPlaylistFragment> localPlaylistFragments = new ArrayList<>();
 
         private SelectedTabsPagerAdapter(final Context context,
                                          final FragmentManager fragmentManager,
-                                         final List<Tab> tabsList) {
+                                         final List<HomeTabSpec> specs) {
             super(fragmentManager, BEHAVIOR_RESUME_ONLY_CURRENT_FRAGMENT);
             this.context = context;
-            this.internalTabsList = new ArrayList<>(tabsList);
+            this.specs = new ArrayList<>(specs);
         }
 
         @NonNull
         @Override
         public Fragment getItem(final int position) {
-            final Tab tab = internalTabsList.get(position);
-            final Fragment fragment;
-            try {
-                fragment = tab.getFragment(context);
-            } catch (final Throwable t) {
-                return new BlankFragment(new ErrorInfo(t, UserAction.GETTING_MAIN_SCREEN_TAB,
-                        "Tab " + tab.getClass().getSimpleName() + ":" + tab.getTabName(context)));
+            final HomeTabSpec spec = specs.get(position);
+            if (spec.type.startsWith("explore:")) {
+                return SnapExploreFragment.newInstance(spec.type.substring("explore:".length()));
             }
-
-            if (fragment instanceof BaseFragment) {
-                ((BaseFragment) fragment).useAsFrontPage(true);
+            if ("subs".equals(spec.type)) {
+                final SubscriptionFragment f = new SubscriptionFragment();
+                f.useAsFrontPage(true);
+                return f;
             }
-            if (fragment instanceof LocalPlaylistFragment) {
-                localPlaylistFragments.add((LocalPlaylistFragment) fragment);
+            if ("saved".equals(spec.type)) {
+                final BookmarkFragment f = new BookmarkFragment();
+                f.useAsFrontPage(true);
+                return f;
             }
-            return fragment;
+            final Fragment f = new Tab.DefaultKioskTab().getFragment(context);
+            if (f instanceof BaseFragment) {
+                ((BaseFragment) f).useAsFrontPage(true);
+            }
+            return f;
         }
 
         public List<LocalPlaylistFragment> getLocalPlaylistFragments() {
@@ -393,11 +343,7 @@ public class MainFragment extends BaseFragment {
 
         @Override
         public int getCount() {
-            return internalTabsList.size();
-        }
-
-        public boolean sameTabs(final List<Tab> tabsToCompare) {
-            return internalTabsList.equals(tabsToCompare);
+            return specs.size();
         }
     }
 }
