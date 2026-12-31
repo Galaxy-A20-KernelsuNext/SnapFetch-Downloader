@@ -9,8 +9,15 @@ import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.LinearGradient;
+import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.PorterDuff;
+import android.graphics.RectF;
+import android.graphics.Shader;
 import android.graphics.drawable.Drawable;
 import android.os.Bundle;
 import android.text.TextUtils;
@@ -125,6 +132,7 @@ public class MainActivity extends AppCompatActivity {
         setContentView(mainBinding.getRoot());
 
         setSupportActionBar(toolbarLayoutBinding.toolbar);
+        toolbarLayoutBinding.snapBrandLogo.setImageBitmap(createSnapBrandBitmap());
         setupBottomNavigation();
         applySnapFetchChromeTheme();
 
@@ -152,6 +160,41 @@ public class MainActivity extends AppCompatActivity {
         }
 
         MigrationManager.showUserInfoIfPresent(this);
+    }
+
+    private Bitmap createSnapBrandBitmap() {
+        final int size = Math.round(32 * getResources().getDisplayMetrics().density);
+        final Bitmap bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+        final Canvas c = new Canvas(bmp);
+        final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+        p.setShader(new LinearGradient(0, 0, size, size,
+                Color.parseColor("#FF2E43"), Color.parseColor("#FF6B35"),
+                Shader.TileMode.CLAMP));
+        final float r = size * 0.24f;
+        c.drawRoundRect(new RectF(0, 0, size, size), r, r, p);
+
+        p.setShader(null);
+        p.setColor(Color.WHITE);
+        final Path play = new Path();
+        play.moveTo(size * 0.34f, size * 0.24f);
+        play.lineTo(size * 0.78f, size * 0.50f);
+        play.lineTo(size * 0.34f, size * 0.76f);
+        play.close();
+        c.drawPath(play, p);
+
+        p.setColor(Color.parseColor("#FF2E43"));
+        final Path bolt = new Path();
+        bolt.moveTo(size * 0.51f, size * 0.34f);
+        bolt.lineTo(size * 0.41f, size * 0.51f);
+        bolt.lineTo(size * 0.49f, size * 0.51f);
+        bolt.lineTo(size * 0.46f, size * 0.66f);
+        bolt.lineTo(size * 0.58f, size * 0.48f);
+        bolt.lineTo(size * 0.50f, size * 0.48f);
+        bolt.close();
+        c.drawPath(bolt, p);
+
+        return bmp;
     }
 
     @Override
@@ -562,6 +605,7 @@ public class MainActivity extends AppCompatActivity {
         mainBinding.snapTopDivider.setVisibility(isBrowser ? View.GONE : View.VISIBLE);
         toolbarLayoutBinding.snapBrandContainer.setVisibility(
                 isHome && !isSearch ? View.VISIBLE : View.GONE);
+        toolbarLayoutBinding.snapBrandLogo.setVisibility(View.VISIBLE);
 
         final float d = getResources().getDisplayMetrics().density;
         if (isHome) {
