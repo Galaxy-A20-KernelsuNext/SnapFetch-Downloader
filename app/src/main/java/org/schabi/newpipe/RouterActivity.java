@@ -97,9 +97,6 @@ import io.reactivex.rxjava3.disposables.CompositeDisposable;
 import io.reactivex.rxjava3.disposables.Disposable;
 import io.reactivex.rxjava3.schedulers.Schedulers;
 
-/**
- * Get the url from the intent and open it in the chosen preferred player or SnapFetch popup.
- */
 public class RouterActivity extends AppCompatActivity {
     public static final String PREF_DIRECT_SHARE_DOWNLOAD = "snapfetch_share_direct_download";
 
@@ -224,12 +221,25 @@ public class RouterActivity extends AppCompatActivity {
                 .subscribe(isUrlSupported -> {
                     if (isUrlSupported) {
                         onSuccess();
+                    } else if (url != null
+                            && (url.startsWith("http://") || url.startsWith("https://"))) {
+                        openExternalInBrowserSniffer(url);
                     } else {
                         showUnsupportedUrlDialog(url);
                     }
                 }, throwable -> handleError(this, new ErrorInfo(throwable,
                         UserAction.SHARE_TO_NEWPIPE, "Getting service from url: " + url,
                         null, url))));
+    }
+
+    private void openExternalInBrowserSniffer(@NonNull final String url) {
+        Toast.makeText(this, "Opening in SnapFetch Browser to detect video...",
+                Toast.LENGTH_SHORT).show();
+        final Intent intent = new Intent(this, MainActivity.class);
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        intent.putExtra(MainActivity.EXTRA_OPEN_BROWSER_URL, url);
+        startActivity(intent);
+        finish();
     }
 
     private static void handleError(final Context context, final ErrorInfo errorInfo) {
@@ -744,7 +754,7 @@ public class RouterActivity extends AppCompatActivity {
                         }),
                         throwable -> runOnVisible(ctx -> {
                             loadingDialog.dismiss();
-                            ((RouterActivity) ctx).showUnsupportedUrlDialog(currentUrl);
+                            ((RouterActivity) ctx).openExternalInBrowserSniffer(currentUrl);
                         })));
         }
 
