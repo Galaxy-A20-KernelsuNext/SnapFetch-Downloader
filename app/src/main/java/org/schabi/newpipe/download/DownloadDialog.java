@@ -24,7 +24,6 @@ import android.os.IBinder;
 import android.provider.DocumentsContract;
 import android.provider.Settings;
 import android.text.TextUtils;
-import android.util.Log;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.LayoutInflater;
@@ -112,9 +111,6 @@ import us.shandian.giga.service.MissionState;
 
 public class DownloadDialog extends DialogFragment implements AdapterView.OnItemSelectedListener {
     private static final String TAG = "DialogFragment";
-    private static final boolean DEBUG = MainActivity.DEBUG;
-
-    private static final int ACCENT_RED = Color.parseColor("#E51937");
     private static final int BADGE_GREEN = Color.parseColor("#1FA968");
 
     @State
@@ -134,7 +130,7 @@ public class DownloadDialog extends DialogFragment implements AdapterView.OnItem
     @State
     int selectedSubtitleIndex = 0;
     @State
-    char selectedKind = 'v'; // 'v' = video, 'a' = audio, 's' = subtitle
+    char selectedKind = 'v';
     @State
     String selectedCodecFilter = "All";
 
@@ -194,12 +190,22 @@ public class DownloadDialog extends DialogFragment implements AdapterView.OnItem
         this.selectedKind = videoStreams.isEmpty() ? 'a' : 'v';
     }
 
+    private int getAccentColor() {
+        final String hex = prefs != null
+                ? prefs.getString(MainActivity.PREF_ACCENT_COLOR, MainActivity.DEFAULT_ACCENT_HEX)
+                : MainActivity.DEFAULT_ACCENT_HEX;
+        try {
+            return Color.parseColor(hex);
+        } catch (final Exception e) {
+            return Color.parseColor(MainActivity.DEFAULT_ACCENT_HEX);
+        }
+    }
+
     private static List<VideoStream> collectAllVideoStreams(
             @NonNull final List<VideoStream> muxedStreams,
             @NonNull final List<VideoStream> videoOnlyStreams,
             final boolean preferVideoOnly) {
         final Map<String, VideoStream> unique = new LinkedHashMap<>();
-
         final List<VideoStream> first = preferVideoOnly ? videoOnlyStreams : muxedStreams;
         final List<VideoStream> second = preferVideoOnly ? muxedStreams : videoOnlyStreams;
 
@@ -257,7 +263,6 @@ public class DownloadDialog extends DialogFragment implements AdapterView.OnItem
                 try {
                     return Integer.parseInt(digits.toString());
                 } catch (final NumberFormatException ignored) {
-                    // ignore
                 }
             }
         }
@@ -429,6 +434,7 @@ public class DownloadDialog extends DialogFragment implements AdapterView.OnItem
         dialogBinding.snapBtnThumb.setBackground(roundedDrawable(cardBgColor, dpToPx(10)));
         dialogBinding.snapBtnSub.setBackground(roundedDrawable(cardBgColor, dpToPx(10)));
         dialogBinding.snapTuneBtn.setBackground(roundedDrawable(cardBgColor, dpToPx(14)));
+        dialogBinding.snapDownloadBtn.setBackground(roundedDrawable(getAccentColor(), dpToPx(14)));
     }
 
     private void setupPreviewHeader() {
@@ -492,6 +498,7 @@ public class DownloadDialog extends DialogFragment implements AdapterView.OnItem
             codecs.add(shortCodecTag(vs.getCodec(), vs.getFormat()));
         }
 
+        final int accent = getAccentColor();
         final boolean isLight = ThemeHelper.isLightThemeSelected(context);
         final int unselectedBg = ContextCompat.getColor(context,
                 isLight ? R.color.light_card_item_contrast_color
@@ -507,7 +514,7 @@ public class DownloadDialog extends DialogFragment implements AdapterView.OnItem
             chip.setGravity(Gravity.CENTER);
             chip.setPadding((int) dpToPx(16), (int) dpToPx(8), (int) dpToPx(16), (int) dpToPx(8));
             chip.setTextColor(isSelected ? Color.WHITE : unselectedText);
-            chip.setBackground(roundedDrawable(isSelected ? ACCENT_RED : unselectedBg, dpToPx(20)));
+            chip.setBackground(roundedDrawable(isSelected ? accent : unselectedBg, dpToPx(20)));
 
             final LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -593,13 +600,14 @@ public class DownloadDialog extends DialogFragment implements AdapterView.OnItem
     private View buildVideoFormatCard(@NonNull final VideoStream vs,
                                       final int realIdx,
                                       final boolean isSelected) {
+        final int accent = getAccentColor();
         final boolean isLight = ThemeHelper.isLightThemeSelected(context);
-        final int cardBg = isSelected ? ACCENT_RED : ContextCompat.getColor(context,
+        final int cardBg = isSelected ? accent : ContextCompat.getColor(context,
                 isLight ? R.color.light_card_item_contrast_color
                         : R.color.dark_card_item_contrast_color);
         final int primaryText = isSelected ? Color.WHITE
                 : (isLight ? Color.parseColor("#111827") : Color.parseColor("#F3F4F6"));
-        final int secondaryText = isSelected ? Color.parseColor("#FFE4E6")
+        final int secondaryText = isSelected ? Color.parseColor("#F3F4F6")
                 : (isLight ? Color.parseColor("#6B7280") : Color.parseColor("#9CA3AF"));
         final int badgeBg = isSelected ? Color.parseColor("#38FFFFFF")
                 : (isLight ? Color.parseColor("#14000000") : Color.parseColor("#22FFFFFF"));
@@ -657,13 +665,14 @@ public class DownloadDialog extends DialogFragment implements AdapterView.OnItem
                                       final int idx,
                                       final boolean isSelected,
                                       final boolean isLastBest) {
+        final int accent = getAccentColor();
         final boolean isLight = ThemeHelper.isLightThemeSelected(context);
-        final int cardBg = isSelected ? ACCENT_RED : ContextCompat.getColor(context,
+        final int cardBg = isSelected ? accent : ContextCompat.getColor(context,
                 isLight ? R.color.light_card_item_contrast_color
                         : R.color.dark_card_item_contrast_color);
         final int primaryText = isSelected ? Color.WHITE
                 : (isLight ? Color.parseColor("#111827") : Color.parseColor("#F3F4F6"));
-        final int secondaryText = isSelected ? Color.parseColor("#FFE4E6")
+        final int secondaryText = isSelected ? Color.parseColor("#F3F4F6")
                 : (isLight ? Color.parseColor("#6B7280") : Color.parseColor("#9CA3AF"));
 
         final LinearLayout card = new LinearLayout(context);
