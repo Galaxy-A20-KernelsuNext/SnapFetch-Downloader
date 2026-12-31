@@ -4,23 +4,17 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.util.Log;
 
-import org.jcodec.common.io.SeekableByteChannel;
-import org.jcodec.containers.mp4.MP4Util;
-import org.jcodec.containers.mp4.boxes.MetaValue;
-import org.jcodec.movtool.MetadataEditor;
 import org.schabi.newpipe.DownloaderImpl;
 import org.schabi.newpipe.streams.io.SharpStream;
 
 import java.io.ByteArrayOutputStream;
+import java.io.DataOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
-import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
-import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 
 import us.shandian.giga.get.DownloadMission;
 
@@ -31,7 +25,10 @@ public final class SnapFetchMetadataHelper {
     private static final int FOURCC_NAME = 0xA96E616D; // ©nam (Title)
     private static final int FOURCC_ART = 0xA9415254;  // ©ART (Artist/Channel)
     private static final int FOURCC_ALB = 0xA9616C62;  // ©alb (Album)
-    private static final int FOURCC_TOO = 0xA9746F6F;  // ©too (Encoder/App)
+    private static final int FOURCC_TOO = 0xA9746F6F;  // ©too (App)
+
+    private static final int TYPE_UTF8 = 1;
+    private static final int TYPE_JPEG = 13;
 
     private SnapFetchMetadataHelper() {
     }
@@ -65,69 +62,198 @@ public final class SnapFetchMetadataHelper {
                 if (stream == null || !stream.canSeek() || !stream.canRead() || !stream.canWrite()) {
                     return;
                 }
-                final SharpSeekableByteChannel channel = new SharpSeekableByteChannel(stream);
-                final MP4Util.Movie movie = MP4Util.parseFullMovieChannel(channel);
-                if (movie == null || movie.getMoov() == null) {
-                    return;
-                }
 
-                final MetadataEditor.MovieEditor editor =
-                        MetadataEditor.MovieEditor.createFromMovie(movie.getMoov());
-                final Map<Integer, MetaValue> itunesMeta = editor.getItunesMeta();
+                final long fileLen = stream.length();
+                long pos = 0;
+                long moovOffset = -1;
+                long moovSize = -1;
+                final byte[] hdr = new byte[8];
 
-                if (hasText(mission.snapTitle)) {
-                    itunesMeta.put(FOURCC_NAME, MetaValue.createString(mission.snapTitle.trim()));
-                }
-                if (hasText(mission.snapArtist)) {
-                    itunesMeta.put(FOURCC_ART, MetaValue.createString(mission.snapArtist.trim()));
-                    itunesMeta.put(FOURCC_ALB, MetaValue.createString(mission.snapArtist.trim()));
-                }
-                itunesMeta.put(FOURCC_TOO, MetaValue.createString("SnapFetch"));
-
-                if (coverJpeg != null && coverJpeg.length > 0) {
-                    itunesMeta.put(FOURCC_COVR, MetaValue.createOther(MetaValue.TYPE_JPEG, coverJpeg));
-                }
-
-                editor.apply(movie.getMoov());
-
-                final List<MP4Util.Atom> rootAtoms = MP4Util.getRootAtoms(channel);
-                MP4Util.Atom moovAtom = null;
-                for (final MP4Util.Atom atom : rootAtoms) {
-                    if ("moov".equals(atom.getHeader().getFourcc())) {
-                        moovAtom = atom;
+                while (pos + 8 <= fileLen) {
+                    stream.seek(pos);
+                    if (!readFully(stream, hdr, 8)) {
                         break;
                     }
+                    long boxSize = readUInt32(hdr, 0);
+                    final String fourcc = new String(hdr, 4, 4, StandardCharsets.US_ASCII);
+                    if (boxSize == 1) {
+                        if (pos + 16 > fileLen) {
+                            break;
+                        }
+                        final byte[] ext = new byte[8];
+                        if (!readFully(stream, ext, 8)) {
+                            break;
+                        }
+                        boxSize = readUInt64(ext, 0);
+                    } else if (boxSize == 0) {
+                        boxSize = fileLen - pos;
+                    }
+                    if (boxSize < 8 || pos + boxSize > fileLen) {
+                        break;
+                    }
+                    if ("moov".equals(fourcc)) {
+                        moovOffset = pos;
+                        moovSize = boxSize;
+                        break;
+                    }
+                    pos += boxSize;
                 }
 
-                if (moovAtom == null) {
+                if (moovOffset < 0 || moovSize < 16 || moovSize > 16L * 1024L * 1024L) {
                     return;
                 }
 
-                final long fileSize = channel.size();
-                final long moovEnd = moovAtom.getOffset() + moovAtom.getHeader().getSize();
+                stream.seek(moovOffset);
+                final byte[] oldMoov = new byte[(int) moovSize];
+                if (!readFully(stream, oldMoov, oldMoov.length)) {
+                    return;
+                }
 
-                if (moovEnd >= fileSize) {
-                    channel.setPosition(moovAtom.getOffset());
-                    MP4Util.writeMovie(channel, movie.getMoov());
-                    channel.truncate(channel.position());
-                } else {
-                    final ByteBuffer checkBuf = ByteBuffer.allocate(4);
-                    channel.setPosition(moovAtom.getOffset() + 4);
-                    channel.read(checkBuf);
-                    checkBuf.flip();
-                    final String fourcc = new String(checkBuf.array(), StandardCharsets.US_ASCII);
-                    if ("moov".equals(fourcc)) {
-                        channel.setPosition(moovAtom.getOffset() + 4);
-                        channel.write(ByteBuffer.wrap("free".getBytes(StandardCharsets.US_ASCII)));
+                if (readUInt32(oldMoov, 0) != moovSize) {
+                    return;
+                }
+
+                final ByteArrayOutputStream moovBody = new ByteArrayOutputStream();
+                int childPos = 8;
+                while (childPos + 8 <= oldMoov.length) {
+                    final long childSizeLong = readUInt32(oldMoov, childPos);
+                    if (childSizeLong < 8 || childPos + childSizeLong > oldMoov.length) {
+                        break;
                     }
-                    channel.setPosition(fileSize);
-                    MP4Util.writeMovie(channel, movie.getMoov());
+                    final int childSize = (int) childSizeLong;
+                    final String childFourcc = new String(oldMoov, childPos + 4, 4, StandardCharsets.US_ASCII);
+                    if (!"udta".equals(childFourcc)) {
+                        moovBody.write(oldMoov, childPos, childSize);
+                    }
+                    childPos += childSize;
+                }
+
+                final byte[] udtaBox = buildUdtaBox(mission.snapTitle, mission.snapArtist, coverJpeg);
+                if (udtaBox.length <= 8) {
+                    return;
+                }
+                moovBody.write(udtaBox);
+
+                final byte[] newMoov = wrapBox("moov", moovBody.toByteArray());
+
+                if (moovOffset + moovSize >= fileLen) {
+                    stream.seek(moovOffset);
+                    stream.write(newMoov);
+                    if (stream.canSetLength() && moovOffset + newMoov.length < fileLen) {
+                        stream.setLength(moovOffset + newMoov.length);
+                    }
+                } else {
+                    stream.seek(moovOffset + 4);
+                    stream.write("free".getBytes(StandardCharsets.US_ASCII));
+                    stream.seek(fileLen);
+                    stream.write(newMoov);
                 }
                 stream.flush();
             }
         } catch (final Exception e) {
             Log.w(TAG, "Metadata embed skipped/failed: " + e.getMessage());
         }
+    }
+
+    private static byte[] buildUdtaBox(final String title, final String artist, final byte[] coverJpeg)
+            throws IOException {
+        final ByteArrayOutputStream ilstBody = new ByteArrayOutputStream();
+
+        if (hasText(title)) {
+            ilstBody.write(buildItemBox(FOURCC_NAME, TYPE_UTF8, title.trim().getBytes(StandardCharsets.UTF_8)));
+        }
+        if (hasText(artist)) {
+            final byte[] artistBytes = artist.trim().getBytes(StandardCharsets.UTF_8);
+            ilstBody.write(buildItemBox(FOURCC_ART, TYPE_UTF8, artistBytes));
+            ilstBody.write(buildItemBox(FOURCC_ALB, TYPE_UTF8, artistBytes));
+        }
+        ilstBody.write(buildItemBox(FOURCC_TOO, TYPE_UTF8, "SnapFetch".getBytes(StandardCharsets.UTF_8)));
+
+        if (coverJpeg != null && coverJpeg.length > 0) {
+            ilstBody.write(buildItemBox(FOURCC_COVR, TYPE_JPEG, coverJpeg));
+        }
+
+        final ByteArrayOutputStream hdlrBody = new ByteArrayOutputStream();
+        final DataOutputStream hdlrOut = new DataOutputStream(hdlrBody);
+        hdlrOut.writeInt(0); // version + flags
+        hdlrOut.writeInt(0); // pre_defined
+        hdlrOut.write("mdir".getBytes(StandardCharsets.US_ASCII));
+        hdlrOut.write("appl".getBytes(StandardCharsets.US_ASCII));
+        hdlrOut.writeInt(0);
+        hdlrOut.writeInt(0);
+        hdlrOut.writeByte(0);
+        hdlrOut.flush();
+
+        final byte[] hdlrBox = wrapBox("hdlr", hdlrBody.toByteArray());
+        final byte[] ilstBox = wrapBox("ilst", ilstBody.toByteArray());
+
+        final ByteArrayOutputStream metaBody = new ByteArrayOutputStream();
+        final DataOutputStream metaOut = new DataOutputStream(metaBody);
+        metaOut.writeInt(0); // FullBox version + flags
+        metaOut.write(hdlrBox);
+        metaOut.write(ilstBox);
+        metaOut.flush();
+
+        final byte[] metaBox = wrapBox("meta", metaBody.toByteArray());
+        return wrapBox("udta", metaBox);
+    }
+
+    private static byte[] buildItemBox(final int tag, final int dataType, final byte[] payload)
+            throws IOException {
+        final ByteArrayOutputStream dataBody = new ByteArrayOutputStream();
+        final DataOutputStream dataOut = new DataOutputStream(dataBody);
+        dataOut.writeInt(dataType);
+        dataOut.writeInt(0); // locale
+        dataOut.write(payload);
+        dataOut.flush();
+
+        final byte[] dataBox = wrapBox("data", dataBody.toByteArray());
+
+        final ByteArrayOutputStream itemOut = new ByteArrayOutputStream();
+        final DataOutputStream dos = new DataOutputStream(itemOut);
+        dos.writeInt(8 + dataBox.length);
+        dos.writeInt(tag);
+        dos.write(dataBox);
+        dos.flush();
+        return itemOut.toByteArray();
+    }
+
+    private static byte[] wrapBox(final String fourcc, final byte[] body) throws IOException {
+        final ByteArrayOutputStream out = new ByteArrayOutputStream(8 + body.length);
+        final DataOutputStream dos = new DataOutputStream(out);
+        dos.writeInt(8 + body.length);
+        dos.write(fourcc.getBytes(StandardCharsets.US_ASCII));
+        dos.write(body);
+        dos.flush();
+        return out.toByteArray();
+    }
+
+    private static boolean readFully(final SharpStream stream, final byte[] dst, final int len)
+            throws IOException {
+        int total = 0;
+        while (total < len) {
+            final int read = stream.read(dst, total, len - total);
+            if (read <= 0) {
+                return false;
+            }
+            total += read;
+        }
+        return true;
+    }
+
+    private static long readUInt32(final byte[] buf, final int offset) {
+        return ((buf[offset] & 0xFFL) << 24)
+                | ((buf[offset + 1] & 0xFFL) << 16)
+                | ((buf[offset + 2] & 0xFFL) << 8)
+                | (buf[offset + 3] & 0xFFL);
+    }
+
+    private static long readUInt64(final byte[] buf, final int offset) {
+        long val = 0;
+        for (int i = 0; i < 8; i++) {
+            val = (val << 8) | (buf[offset + i] & 0xFFL);
+        }
+        return val;
     }
 
     private static byte[] downloadAndConvertThumbnailToJpeg(final String thumbUrl) {
@@ -185,81 +311,5 @@ public final class SnapFetchMetadataHelper {
 
     private static boolean hasText(final String s) {
         return s != null && !s.trim().isEmpty();
-    }
-
-    private static final class SharpSeekableByteChannel implements SeekableByteChannel {
-        private final SharpStream stream;
-        private long pos = 0;
-
-        SharpSeekableByteChannel(final SharpStream stream) {
-            this.stream = stream;
-        }
-
-        @Override
-        public int read(final ByteBuffer dst) throws IOException {
-            final int remaining = dst.remaining();
-            if (remaining <= 0) {
-                return 0;
-            }
-            final byte[] buf = new byte[Math.min(remaining, 65536)];
-            final int read = stream.read(buf, 0, buf.length);
-            if (read <= 0) {
-                return -1;
-            }
-            dst.put(buf, 0, read);
-            pos += read;
-            return read;
-        }
-
-        @Override
-        public int write(final ByteBuffer src) throws IOException {
-            final int remaining = src.remaining();
-            if (remaining <= 0) {
-                return 0;
-            }
-            final byte[] buf = new byte[remaining];
-            src.get(buf);
-            stream.write(buf, 0, buf.length);
-            pos += buf.length;
-            return buf.length;
-        }
-
-        @Override
-        public boolean isOpen() {
-            return !stream.isClosed();
-        }
-
-        @Override
-        public void close() {
-            stream.close();
-        }
-
-        @Override
-        public long position() {
-            return pos;
-        }
-
-        @Override
-        public SeekableByteChannel setPosition(final long newPosition) throws IOException {
-            stream.seek(newPosition);
-            pos = newPosition;
-            return this;
-        }
-
-        @Override
-        public long size() throws IOException {
-            return stream.length();
-        }
-
-        @Override
-        public SeekableByteChannel truncate(final long size) throws IOException {
-            if (stream.canSetLength()) {
-                stream.setLength(size);
-            }
-            if (pos > size) {
-                pos = size;
-            }
-            return this;
-        }
     }
 }
