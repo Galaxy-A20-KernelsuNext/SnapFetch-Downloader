@@ -36,8 +36,11 @@ public class MainSettingsFragment extends BasePreferenceFragment {
                 pref.setTitle("Download Settings");
                 pref.setSummary("Audio & Video folders, Direct Share & Threads");
             } else if (frag.contains("AppearanceSettingsFragment")) {
-                pref.setTitle("Theme & Appearance");
-                pref.setSummary("Clean White, Midnight Dark & AMOLED Black");
+                pref.setTitle("Theme & Accent");
+                pref.setSummary("Clean White, Dark, AMOLED Black & Accent Color");
+            } else if (frag.contains("ContentSettingsFragment")) {
+                pref.setTitle("Region & Language");
+                pref.setSummary("Content country (BD), app language & playback");
             } else if (frag.contains("VideoAudioSettingsFragment")) {
                 pref.setTitle("Player & Quality");
                 pref.setSummary("Default resolution, background play & gestures");
