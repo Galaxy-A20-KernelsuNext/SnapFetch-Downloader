@@ -7,6 +7,7 @@ import android.provider.Settings;
 import android.widget.Toast;
 
 import androidx.core.app.ActivityCompat;
+import androidx.preference.ListPreference;
 import androidx.preference.Preference;
 
 import org.schabi.newpipe.R;
@@ -19,32 +20,60 @@ public class AppearanceSettingsFragment extends BasePreferenceFragment {
     public void onCreatePreferences(final Bundle savedInstanceState, final String rootKey) {
         addPreferencesFromResourceRegistry();
 
-        final String themeKey = getString(R.string.theme_key);
-        // the key of the active theme when settings were opened (or recreated after theme change)
-        final String startThemeKey = defaultPreferences
-                .getString(themeKey, getString(R.string.default_theme_value));
-        final String autoDeviceThemeKey = getString(R.string.auto_device_theme_key);
-        findPreference(themeKey).setOnPreferenceChangeListener((preference, newValue) -> {
-            if (newValue.toString().equals(autoDeviceThemeKey)) {
-                Toast.makeText(getContext(), getString(R.string.select_night_theme_toast),
-                        Toast.LENGTH_LONG).show();
-            }
+        final ListPreference accentPref = findPreference("snapfetch_accent_color");
+        if (accentPref != null) {
+            accentPref.setEntries(new CharSequence[]{
+                    "Crimson Red (Default)",
+                    "Electric Blue",
+                    "Emerald Green",
+                    "Sunset Orange",
+                    "Royal Purple",
+                    "Neon Pink"
+            });
+            accentPref.setEntryValues(new CharSequence[]{
+                    "#E51937",
+                    "#2563EB",
+                    "#10B981",
+                    "#F97316",
+                    "#7C3AED",
+                    "#EC4899"
+            });
+            accentPref.setOnPreferenceChangeListener((preference, newValue) -> {
+                defaultPreferences.edit().putBoolean(Constants.KEY_THEME_CHANGE, true).apply();
+                return true;
+            });
+        }
 
-            applyThemeChange(startThemeKey, themeKey, newValue);
-            return false;
-        });
+        final String themeKey = getString(R.string.theme_key);
+        final String startThemeKey = defaultPreferences
+                .getString(themeKey, getString(R.string.light_theme_key));
+        final String autoDeviceThemeKey = getString(R.string.auto_device_theme_key);
+        final Preference themePref = findPreference(themeKey);
+        if (themePref != null) {
+            themePref.setOnPreferenceChangeListener((preference, newValue) -> {
+                if (newValue.toString().equals(autoDeviceThemeKey)) {
+                    Toast.makeText(getContext(), getString(R.string.select_night_theme_toast),
+                            Toast.LENGTH_LONG).show();
+                }
+
+                applyThemeChange(startThemeKey, themeKey, newValue);
+                return false;
+            });
+        }
 
         final String nightThemeKey = getString(R.string.night_theme_key);
         if (startThemeKey.equals(autoDeviceThemeKey)) {
             final String startNightThemeKey = defaultPreferences
-                    .getString(nightThemeKey, getString(R.string.default_night_theme_value));
+                    .getString(nightThemeKey, getString(R.string.black_theme_key));
 
-            findPreference(nightThemeKey).setOnPreferenceChangeListener((preference, newValue) -> {
-                applyThemeChange(startNightThemeKey, nightThemeKey, newValue);
-                return false;
-            });
+            final Preference nightPref = findPreference(nightThemeKey);
+            if (nightPref != null) {
+                nightPref.setOnPreferenceChangeListener((preference, newValue) -> {
+                    applyThemeChange(startNightThemeKey, nightThemeKey, newValue);
+                    return false;
+                });
+            }
         } else {
-            // disable the night theme selection
             final Preference preference = findPreference(nightThemeKey);
             if (preference != null) {
                 preference.setEnabled(false);
@@ -76,7 +105,6 @@ public class AppearanceSettingsFragment extends BasePreferenceFragment {
         ThemeHelper.setDayNightMode(requireContext(), newValue.toString());
 
         if (!newValue.equals(beginningThemeKey) && getActivity() != null) {
-            // if it's not the current theme
             ActivityCompat.recreate(getActivity());
         }
     }
