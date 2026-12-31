@@ -4,6 +4,7 @@ import static org.schabi.newpipe.extractor.stream.DeliveryMethod.PROGRESSIVE_HTT
 import static org.schabi.newpipe.util.ListHelper.getStreamsOfSpecifiedDelivery;
 
 import android.app.Activity;
+import android.app.Dialog;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
@@ -11,31 +12,41 @@ import android.content.ServiceConnection;
 import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.GradientDrawable;
+import android.media.MediaScannerConnection;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Environment;
 import android.os.IBinder;
+import android.provider.DocumentsContract;
 import android.provider.Settings;
+import android.text.TextUtils;
 import android.util.Log;
+import android.util.TypedValue;
+import android.view.Gravity;
 import android.view.LayoutInflater;
-import android.view.MenuItem;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.Window;
 import android.widget.AdapterView;
-import android.widget.RadioGroup;
+import android.widget.GridLayout;
+import android.widget.LinearLayout;
 import android.widget.SeekBar;
+import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.activity.result.ActivityResult;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult;
-import androidx.annotation.IdRes;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.StringRes;
 import androidx.appcompat.app.AlertDialog;
-import androidx.appcompat.widget.Toolbar;
 import androidx.collection.SparseArrayCompat;
+import androidx.core.content.ContextCompat;
 import androidx.documentfile.provider.DocumentFile;
 import androidx.fragment.app.DialogFragment;
 import androidx.preference.PreferenceManager;
@@ -62,6 +73,7 @@ import org.schabi.newpipe.extractor.stream.SubtitlesStream;
 import org.schabi.newpipe.extractor.stream.VideoStream;
 import org.schabi.newpipe.settings.NewPipeSettings;
 import org.schabi.newpipe.streams.io.NoFileManagerSafeGuard;
+import org.schabi.newpipe.streams.io.SharpStream;
 import org.schabi.newpipe.streams.io.StoredDirectoryHelper;
 import org.schabi.newpipe.streams.io.StoredFileHelper;
 import org.schabi.newpipe.util.AudioTrackAdapter;
@@ -72,10 +84,10 @@ import org.schabi.newpipe.util.ListHelper;
 import org.schabi.newpipe.util.PermissionHelper;
 import org.schabi.newpipe.util.SecondaryStreamHelper;
 import org.schabi.newpipe.util.SimpleOnSeekBarChangeListener;
-import org.schabi.newpipe.util.StreamItemAdapter;
 import org.schabi.newpipe.util.StreamItemAdapter.StreamInfoWrapper;
 import org.schabi.newpipe.util.ThemeHelper;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
@@ -83,11 +95,12 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Optional;
+import java.util.Set;
 
 import io.reactivex.rxjava3.disposables.CompositeDisposable;
 import us.shandian.giga.get.MissionRecoveryInfo;
@@ -97,10 +110,12 @@ import us.shandian.giga.service.DownloadManagerService;
 import us.shandian.giga.service.DownloadManagerService.DownloadManagerBinder;
 import us.shandian.giga.service.MissionState;
 
-public class DownloadDialog extends DialogFragment
-        implements RadioGroup.OnCheckedChangeListener, AdapterView.OnItemSelectedListener {
+public class DownloadDialog extends DialogFragment implements AdapterView.OnItemSelectedListener {
     private static final String TAG = "DialogFragment";
     private static final boolean DEBUG = MainActivity.DEBUG;
+
+    private static final int ACCENT_RED = Color.parseColor("#E51937");
+    private static final int BADGE_GREEN = Color.parseColor("#1FA968");
 
     @State
     StreamInfo currentInfo;
@@ -113,31 +128,30 @@ public class DownloadDialog extends DialogFragment
     @State
     int selectedAudioTrackIndex;
     @State
-    int selectedVideoIndex; // set in the constructor
+    int selectedVideoIndex = 0;
     @State
-    int selectedAudioIndex = 0; // default to the first item
+    int selectedAudioIndex = 0;
     @State
-    int selectedSubtitleIndex = 0; // default to the first item
+    int selectedSubtitleIndex = 0;
+    @State
+    char selectedKind = 'v'; // 'v' = video, 'a' = audio, 's' = subtitle
+    @State
+    String selectedCodecFilter = "All";
 
     private StoredDirectoryHelper mainStorageAudio = null;
     private StoredDirectoryHelper mainStorageVideo = null;
     private DownloadManager downloadManager = null;
-    private MenuItem okButton = null;
     private Context context = null;
     private boolean askForSavePath;
 
     private AudioTrackAdapter audioTrackAdapter;
-    private StreamItemAdapter<AudioStream, Stream> audioStreamsAdapter;
-    private StreamItemAdapter<VideoStream, AudioStream> videoStreamsAdapter;
-    private StreamItemAdapter<SubtitlesStream, Stream> subtitleStreamsAdapter;
+    private SparseArrayCompat<SecondaryStreamHelper<AudioStream>> videoSecondaryStreams =
+            new SparseArrayCompat<>(4);
 
     private final CompositeDisposable disposables = new CompositeDisposable();
-
     private DownloadDialogBinding dialogBinding;
-
     private SharedPreferences prefs;
 
-    // Variables for file name and MIME type when picking new folder because it's not set yet
     private String filenameTmp;
     private String mimeTmp;
 
@@ -150,10 +164,6 @@ public class DownloadDialog extends DialogFragment
     private final ActivityResultLauncher<Intent> requestDownloadPickVideoFolderLauncher =
             registerForActivityResult(
                     new StartActivityForResult(), this::requestDownloadPickVideoFolderResult);
-
-    /*//////////////////////////////////////////////////////////////////////////
-    // Instance creation
-    //////////////////////////////////////////////////////////////////////////*/
 
     public DownloadDialog() {
     }
@@ -179,7 +189,9 @@ public class DownloadDialog extends DialogFragment
         this.wrappedSubtitleStreams = new StreamInfoWrapper<>(
                 getStreamsOfSpecifiedDelivery(info.getSubtitles(), PROGRESSIVE_HTTP), context);
 
-        this.selectedVideoIndex = ListHelper.getDefaultResolutionIndex(context, videoStreams);
+        this.selectedVideoIndex = Math.max(0,
+                ListHelper.getDefaultResolutionIndex(context, videoStreams));
+        this.selectedKind = videoStreams.isEmpty() ? 'a' : 'v';
     }
 
     private static List<VideoStream> collectAllVideoStreams(
@@ -196,11 +208,11 @@ public class DownloadDialog extends DialogFragment
 
         final List<VideoStream> sorted = new ArrayList<>(unique.values());
         sorted.sort((a, b) -> {
-            final int hCmp = Integer.compare(parseHeight(b), parseHeight(a));
+            final int hCmp = Integer.compare(parseHeight(a), parseHeight(b));
             if (hCmp != 0) {
                 return hCmp;
             }
-            final int fpsCmp = Integer.compare(b.getFps(), a.getFps());
+            final int fpsCmp = Integer.compare(a.getFps(), b.getFps());
             if (fpsCmp != 0) {
                 return fpsCmp;
             }
@@ -209,7 +221,7 @@ public class DownloadDialog extends DialogFragment
             if (aMp4 != bMp4) {
                 return aMp4 ? -1 : 1;
             }
-            return Integer.compare(b.getBitrate(), a.getBitrate());
+            return Integer.compare(a.getBitrate(), b.getBitrate());
         });
         return sorted;
     }
@@ -245,25 +257,16 @@ public class DownloadDialog extends DialogFragment
                 try {
                     return Integer.parseInt(digits.toString());
                 } catch (final NumberFormatException ignored) {
-                    // fallback below
+                    // ignore
                 }
             }
         }
         return stream.getHeight();
     }
 
-
-    /*//////////////////////////////////////////////////////////////////////////
-    // Android lifecycle
-    //////////////////////////////////////////////////////////////////////////*/
-
     @Override
     public void onCreate(@Nullable final Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        if (DEBUG) {
-            Log.d(TAG, "onCreate() called with: "
-                    + "savedInstanceState = [" + savedInstanceState + "]");
-        }
 
         if (!PermissionHelper.checkStoragePermissions(getActivity(),
                 PermissionHelper.DOWNLOAD_DIALOG_REQUEST_CODE)) {
@@ -272,12 +275,10 @@ public class DownloadDialog extends DialogFragment
         }
 
         context = getContext();
-
         setStyle(STYLE_NO_TITLE, ThemeHelper.getDialogTheme(context));
         Bridge.restoreInstanceState(this, savedInstanceState);
 
         this.audioTrackAdapter = new AudioTrackAdapter(wrappedAudioTracks);
-        this.subtitleStreamsAdapter = new StreamItemAdapter<>(wrappedSubtitleStreams);
         updateSecondaryStreams();
 
         final Intent intent = new Intent(context, DownloadManagerService.class);
@@ -291,22 +292,32 @@ public class DownloadDialog extends DialogFragment
                     return;
                 }
                 final DownloadManagerBinder mgr = (DownloadManagerBinder) service;
-
                 mainStorageAudio = mgr.getMainStorageAudio();
                 mainStorageVideo = mgr.getMainStorageVideo();
                 downloadManager = mgr.getDownloadManager();
                 askForSavePath = mgr.askForSavePath();
-
-                setActionButtonsEnabled(true);
-
+                setDownloadButtonsEnabled(true);
                 context.unbindService(this);
             }
 
             @Override
             public void onServiceDisconnected(final ComponentName name) {
-                // nothing to do
             }
         }, Context.BIND_AUTO_CREATE);
+    }
+
+    @Override
+    public void onStart() {
+        super.onStart();
+        final Dialog dialog = getDialog();
+        if (dialog != null && dialog.getWindow() != null) {
+            final Window window = dialog.getWindow();
+            window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            window.setGravity(Gravity.BOTTOM);
+            window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            window.getDecorView().setPadding(0, 0, 0, 0);
+        }
     }
 
     private void updateSecondaryStreams() {
@@ -321,22 +332,11 @@ public class DownloadDialog extends DialogFragment
             }
             final AudioStream audioStream = SecondaryStreamHelper.getAudioStreamFor(
                     context, audioStreams.getStreamsList(), videoStreams.get(i));
-
             if (audioStream != null) {
                 secondaryStreams.append(i, new SecondaryStreamHelper<>(audioStreams, audioStream));
-            } else if (DEBUG) {
-                final MediaFormat mediaFormat = videoStreams.get(i).getFormat();
-                if (mediaFormat != null) {
-                    Log.w(TAG, "No audio stream candidates for video format "
-                            + mediaFormat.name());
-                } else {
-                    Log.w(TAG, "No audio stream candidates for unknown video format");
-                }
             }
         }
-
-        this.videoStreamsAdapter = new StreamItemAdapter<>(wrappedVideoStreams, secondaryStreams);
-        this.audioStreamsAdapter = new StreamItemAdapter<>(audioStreams);
+        this.videoSecondaryStreams = secondaryStreams;
     }
 
     @Override
@@ -355,26 +355,35 @@ public class DownloadDialog extends DialogFragment
             return;
         }
 
+        prefs = PreferenceManager.getDefaultSharedPreferences(requireContext());
+
+        applySheetThemeStyling();
         setupPreviewHeader();
 
-        dialogBinding.fileName.setText(FilenameUtils.createFilename(getContext(),
+        dialogBinding.fileName.setText(FilenameUtils.createFilename(context,
                 currentInfo.getName()));
-        selectedAudioIndex = ListHelper.getDefaultAudioFormat(getContext(),
-                getWrappedAudioStreams().getStreamsList());
 
-        selectedSubtitleIndex = getSubtitleIndexBy(subtitleStreamsAdapter.getAll());
+        final List<AudioStream> audioList = getWrappedAudioStreams().getStreamsList();
+        selectedAudioIndex = Math.max(0, ListHelper.getDefaultAudioFormat(context, audioList));
+        selectedSubtitleIndex = getSubtitleIndexBy(wrappedSubtitleStreams.getStreamsList());
 
-        dialogBinding.qualitySpinner.setOnItemSelectedListener(this);
-        dialogBinding.audioStreamSpinner.setOnItemSelectedListener(this);
-        dialogBinding.audioTrackSpinner.setOnItemSelectedListener(this);
-        dialogBinding.videoAudioGroup.setOnCheckedChangeListener(this);
+        if (wrappedVideoStreams.getStreamsList().isEmpty() && !audioList.isEmpty()) {
+            selectedKind = 'a';
+        } else if (wrappedVideoStreams.getStreamsList().isEmpty() && audioList.isEmpty()) {
+            Toast.makeText(context, R.string.no_streams_available_download, Toast.LENGTH_SHORT)
+                    .show();
+            dismiss();
+            return;
+        }
 
-        initToolbar(dialogBinding.toolbarLayout.toolbar);
-        setActionButtonsEnabled(downloadManager != null);
-        setupQuickActionButtons();
-        setupDownloadOptions();
-
-        prefs = PreferenceManager.getDefaultSharedPreferences(requireContext());
+        if (wrappedAudioTracks.size() > 1) {
+            dialogBinding.audioTrackSpinner.setAdapter(audioTrackAdapter);
+            dialogBinding.audioTrackSpinner.setSelection(selectedAudioTrackIndex);
+            dialogBinding.audioTrackSpinner.setOnItemSelectedListener(this);
+            dialogBinding.audioTrackSpinner.setVisibility(View.VISIBLE);
+        } else {
+            dialogBinding.audioTrackSpinner.setVisibility(View.GONE);
+        }
 
         final int threads = prefs.getInt(getString(R.string.default_download_threads), 6);
         dialogBinding.threadsCount.setText(String.valueOf(threads));
@@ -391,7 +400,35 @@ public class DownloadDialog extends DialogFragment
             }
         });
 
+        setupControls();
+        rebuildCodecChips();
+        rebuildGrids();
+        setDownloadButtonsEnabled(downloadManager != null);
         fetchStreamsSize();
+    }
+
+    private void applySheetThemeStyling() {
+        final boolean isLight = ThemeHelper.isLightThemeSelected(context);
+        final int sheetBgColor = ContextCompat.getColor(context,
+                isLight ? R.color.light_dialog_background_color
+                        : R.color.dark_dialog_background_color);
+        final int cardBgColor = ContextCompat.getColor(context,
+                isLight ? R.color.light_card_item_contrast_color
+                        : R.color.dark_card_item_contrast_color);
+
+        final float topRadius = dpToPx(24);
+        final GradientDrawable sheetDrawable = new GradientDrawable();
+        sheetDrawable.setColor(sheetBgColor);
+        sheetDrawable.setCornerRadii(new float[]{
+                topRadius, topRadius, topRadius, topRadius, 0f, 0f, 0f, 0f
+        });
+        dialogBinding.snapSheetRoot.setBackground(sheetDrawable);
+
+        dialogBinding.snapPreviewCard.setCardBackgroundColor(cardBgColor);
+        dialogBinding.snapOptionsPanel.setBackground(roundedDrawable(cardBgColor, dpToPx(14)));
+        dialogBinding.snapBtnThumb.setBackground(roundedDrawable(cardBgColor, dpToPx(10)));
+        dialogBinding.snapBtnSub.setBackground(roundedDrawable(cardBgColor, dpToPx(10)));
+        dialogBinding.snapTuneBtn.setBackground(roundedDrawable(cardBgColor, dpToPx(14)));
     }
 
     private void setupPreviewHeader() {
@@ -399,20 +436,352 @@ public class DownloadDialog extends DialogFragment
             return;
         }
         dialogBinding.snapVideoTitle.setText(currentInfo.getName());
-        dialogBinding.snapChannelText.setText(currentInfo.getUploaderName());
 
-        final long dur = currentInfo.getDuration();
-        if (dur > 0) {
-            dialogBinding.snapDurationBadge.setText(formatDuration(dur));
-            dialogBinding.snapDurationBadge.setVisibility(View.VISIBLE);
-        } else {
-            dialogBinding.snapDurationBadge.setVisibility(View.GONE);
+        final StringBuilder sub = new StringBuilder();
+        if (currentInfo.getDuration() > 0) {
+            sub.append(formatDuration(currentInfo.getDuration())).append(" • ");
         }
+        if (!TextUtils.isEmpty(currentInfo.getUploaderName())) {
+            sub.append(currentInfo.getUploaderName());
+        }
+        dialogBinding.snapChannelText.setText(sub.toString());
 
         final String thumbUrl = pickBestThumbnailUrl(currentInfo.getThumbnails());
         if (thumbUrl != null) {
             loadThumbnailAsync(thumbUrl);
         }
+
+        final boolean hasSubs = !wrappedSubtitleStreams.getStreamsList().isEmpty();
+        dialogBinding.snapBtnSub.setVisibility(hasSubs ? View.VISIBLE : View.GONE);
+        dialogBinding.snapBtnThumb.setVisibility(thumbUrl != null ? View.VISIBLE : View.GONE);
+    }
+
+    private void setupControls() {
+        dialogBinding.snapDownloadBtn.setOnClickListener(v -> {
+            if (downloadManager != null) {
+                prepareSelectedDownload();
+            }
+        });
+
+        dialogBinding.snapTuneBtn.setOnClickListener(v -> {
+            final boolean show = dialogBinding.snapOptionsPanel.getVisibility() != View.VISIBLE;
+            dialogBinding.snapOptionsPanel.setVisibility(show ? View.VISIBLE : View.GONE);
+        });
+
+        dialogBinding.snapBtnThumb.setOnClickListener(v -> saveThumbnailCover());
+        dialogBinding.snapBtnSub.setOnClickListener(v -> showSubtitlePickerDialog());
+    }
+
+    private void setDownloadButtonsEnabled(final boolean enabled) {
+        if (dialogBinding == null) {
+            return;
+        }
+        dialogBinding.snapDownloadBtn.setEnabled(enabled);
+        dialogBinding.snapDownloadBtn.setAlpha(enabled ? 1.0f : 0.5f);
+    }
+
+    private void rebuildCodecChips() {
+        if (dialogBinding == null) {
+            return;
+        }
+        dialogBinding.snapCodecBar.removeAllViews();
+
+        final Set<String> codecs = new LinkedHashSet<>();
+        codecs.add("All");
+        for (final VideoStream vs : wrappedVideoStreams.getStreamsList()) {
+            codecs.add(shortCodecTag(vs.getCodec(), vs.getFormat()));
+        }
+
+        final boolean isLight = ThemeHelper.isLightThemeSelected(context);
+        final int unselectedBg = ContextCompat.getColor(context,
+                isLight ? R.color.light_card_item_contrast_color
+                        : R.color.dark_card_item_contrast_color);
+        final int unselectedText = isLight ? Color.parseColor("#1F2937") : Color.parseColor("#E5E7EB");
+
+        for (final String codec : codecs) {
+            final boolean isSelected = codec.equals(selectedCodecFilter);
+            final TextView chip = new TextView(context);
+            chip.setText(codec);
+            chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+            chip.setTypeface(null, Typeface.BOLD);
+            chip.setGravity(Gravity.CENTER);
+            chip.setPadding((int) dpToPx(16), (int) dpToPx(8), (int) dpToPx(16), (int) dpToPx(8));
+            chip.setTextColor(isSelected ? Color.WHITE : unselectedText);
+            chip.setBackground(roundedDrawable(isSelected ? ACCENT_RED : unselectedBg, dpToPx(20)));
+
+            final LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.setMarginEnd((int) dpToPx(8));
+            chip.setLayoutParams(lp);
+
+            chip.setOnClickListener(v -> {
+                if (!codec.equals(selectedCodecFilter)) {
+                    selectedCodecFilter = codec;
+                    rebuildCodecChips();
+                    rebuildGrids();
+                }
+            });
+
+            dialogBinding.snapCodecBar.addView(chip);
+        }
+    }
+
+    private void rebuildGrids() {
+        if (dialogBinding == null || context == null) {
+            return;
+        }
+
+        final List<VideoStream> allVideos = wrappedVideoStreams.getStreamsList();
+        final List<Integer> visibleVideoIndices = new ArrayList<>();
+        for (int i = 0; i < allVideos.size(); i++) {
+            final String tag = shortCodecTag(allVideos.get(i).getCodec(), allVideos.get(i).getFormat());
+            if ("All".equals(selectedCodecFilter) || selectedCodecFilter.equals(tag)) {
+                visibleVideoIndices.add(i);
+            }
+        }
+
+        if (selectedKind == 'v' && !visibleVideoIndices.isEmpty()
+                && !visibleVideoIndices.contains(selectedVideoIndex)) {
+            selectedVideoIndex = visibleVideoIndices.get(visibleVideoIndices.size() - 1);
+        }
+
+        dialogBinding.snapVideoGrid.removeAllViews();
+        final boolean hasVideos = !visibleVideoIndices.isEmpty();
+        dialogBinding.snapVideoSectionHeader.setVisibility(hasVideos ? View.VISIBLE : View.GONE);
+        dialogBinding.snapVideoGrid.setVisibility(hasVideos ? View.VISIBLE : View.GONE);
+        dialogBinding.snapVideoCount.setText(String.valueOf(visibleVideoIndices.size()));
+
+        final int marginPx = (int) dpToPx(4);
+        for (final int realIdx : visibleVideoIndices) {
+            final VideoStream vs = allVideos.get(realIdx);
+            final boolean isSelected = selectedKind == 'v' && selectedVideoIndex == realIdx;
+            final View card = buildVideoFormatCard(vs, realIdx, isSelected);
+
+            final GridLayout.LayoutParams glp = new GridLayout.LayoutParams(
+                    GridLayout.spec(GridLayout.UNDEFINED),
+                    GridLayout.spec(GridLayout.UNDEFINED, 1f));
+            glp.width = 0;
+            glp.height = ViewGroup.LayoutParams.WRAP_CONTENT;
+            glp.setMargins(marginPx, marginPx, marginPx, marginPx);
+            card.setLayoutParams(glp);
+            dialogBinding.snapVideoGrid.addView(card);
+        }
+
+        final List<AudioStream> allAudio = getWrappedAudioStreams().getStreamsList();
+        dialogBinding.snapAudioGrid.removeAllViews();
+        final boolean hasAudio = !allAudio.isEmpty();
+        dialogBinding.snapAudioSectionHeader.setVisibility(hasAudio ? View.VISIBLE : View.GONE);
+        dialogBinding.snapAudioGrid.setVisibility(hasAudio ? View.VISIBLE : View.GONE);
+        dialogBinding.snapAudioCount.setText(String.valueOf(allAudio.size()));
+
+        for (int i = 0; i < allAudio.size(); i++) {
+            final AudioStream as = allAudio.get(i);
+            final boolean isSelected = selectedKind == 'a' && selectedAudioIndex == i;
+            final View card = buildAudioFormatCard(as, i, isSelected, i == allAudio.size() - 1);
+
+            final GridLayout.LayoutParams glp = new GridLayout.LayoutParams(
+                    GridLayout.spec(GridLayout.UNDEFINED),
+                    GridLayout.spec(GridLayout.UNDEFINED, 1f));
+            glp.width = 0;
+            glp.height = ViewGroup.LayoutParams.WRAP_CONTENT;
+            glp.setMargins(marginPx, marginPx, marginPx, marginPx);
+            card.setLayoutParams(glp);
+            dialogBinding.snapAudioGrid.addView(card);
+        }
+    }
+
+    private View buildVideoFormatCard(@NonNull final VideoStream vs,
+                                      final int realIdx,
+                                      final boolean isSelected) {
+        final boolean isLight = ThemeHelper.isLightThemeSelected(context);
+        final int cardBg = isSelected ? ACCENT_RED : ContextCompat.getColor(context,
+                isLight ? R.color.light_card_item_contrast_color
+                        : R.color.dark_card_item_contrast_color);
+        final int primaryText = isSelected ? Color.WHITE
+                : (isLight ? Color.parseColor("#111827") : Color.parseColor("#F3F4F6"));
+        final int secondaryText = isSelected ? Color.parseColor("#FFE4E6")
+                : (isLight ? Color.parseColor("#6B7280") : Color.parseColor("#9CA3AF"));
+        final int badgeBg = isSelected ? Color.parseColor("#38FFFFFF")
+                : (isLight ? Color.parseColor("#14000000") : Color.parseColor("#22FFFFFF"));
+
+        final LinearLayout card = new LinearLayout(context);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(roundedDrawable(cardBg, dpToPx(12)));
+        card.setPadding((int) dpToPx(10), (int) dpToPx(10), (int) dpToPx(10), (int) dpToPx(10));
+
+        final LinearLayout topRow = new LinearLayout(context);
+        topRow.setOrientation(LinearLayout.HORIZONTAL);
+        topRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        final TextView resView = new TextView(context);
+        resView.setText(vs.getResolution() + (vs.getFps() > 30 ? " " + vs.getFps() : ""));
+        resView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        resView.setTypeface(null, Typeface.BOLD);
+        resView.setTextColor(primaryText);
+        resView.setMaxLines(1);
+        resView.setLayoutParams(new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        topRow.addView(resView);
+
+        final TextView badge = new TextView(context);
+        badge.setText(compactBadge(vs.getCodec(), vs.getFormat()));
+        badge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9);
+        badge.setTypeface(null, Typeface.BOLD);
+        badge.setTextColor(isSelected ? Color.WHITE : secondaryText);
+        badge.setBackground(roundedDrawable(badgeBg, dpToPx(5)));
+        badge.setPadding((int) dpToPx(5), (int) dpToPx(2), (int) dpToPx(5), (int) dpToPx(2));
+        topRow.addView(badge);
+
+        card.addView(topRow);
+
+        final TextView sizeView = new TextView(context);
+        final long totalBytes = getTotalVideoBytes(realIdx);
+        final String fmtSuffix = vs.getFormat() != null ? vs.getFormat().getName() : "";
+        final String sizeStr = totalBytes > 0 ? formatBytes(totalBytes) : fmtSuffix;
+        sizeView.setText(sizeStr);
+        sizeView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        sizeView.setTextColor(secondaryText);
+        sizeView.setPadding(0, (int) dpToPx(4), 0, 0);
+        card.addView(sizeView);
+
+        card.setOnClickListener(v -> {
+            selectedKind = 'v';
+            selectedVideoIndex = realIdx;
+            rebuildGrids();
+        });
+
+        return card;
+    }
+
+    private View buildAudioFormatCard(@NonNull final AudioStream as,
+                                      final int idx,
+                                      final boolean isSelected,
+                                      final boolean isLastBest) {
+        final boolean isLight = ThemeHelper.isLightThemeSelected(context);
+        final int cardBg = isSelected ? ACCENT_RED : ContextCompat.getColor(context,
+                isLight ? R.color.light_card_item_contrast_color
+                        : R.color.dark_card_item_contrast_color);
+        final int primaryText = isSelected ? Color.WHITE
+                : (isLight ? Color.parseColor("#111827") : Color.parseColor("#F3F4F6"));
+        final int secondaryText = isSelected ? Color.parseColor("#FFE4E6")
+                : (isLight ? Color.parseColor("#6B7280") : Color.parseColor("#9CA3AF"));
+
+        final LinearLayout card = new LinearLayout(context);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(roundedDrawable(cardBg, dpToPx(12)));
+        card.setPadding((int) dpToPx(11), (int) dpToPx(10), (int) dpToPx(11), (int) dpToPx(10));
+
+        final LinearLayout topRow = new LinearLayout(context);
+        topRow.setOrientation(LinearLayout.HORIZONTAL);
+        topRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        final MediaFormat fmt = as.getFormat();
+        final String fmtLabel = fmt == MediaFormat.M4A ? "M4A"
+                : (fmt == MediaFormat.WEBMA_OPUS ? "OPUS"
+                : (fmt != null ? fmt.getName() : "AUDIO"));
+        final String kbps = as.getAverageBitrate() > 0 ? " • " + as.getAverageBitrate() + " kbps" : "";
+
+        final TextView titleView = new TextView(context);
+        titleView.setText(fmtLabel + kbps);
+        titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        titleView.setTypeface(null, Typeface.BOLD);
+        titleView.setTextColor(primaryText);
+        titleView.setMaxLines(1);
+        titleView.setLayoutParams(new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        topRow.addView(titleView);
+
+        final String tagLabel = isLastBest || as.getAverageBitrate() >= 140 ? "BEST"
+                : (as.getAverageBitrate() >= 96 ? "HQ" : "LITE");
+        final int tagBg = isSelected ? Color.parseColor("#38FFFFFF")
+                : ("BEST".equals(tagLabel) ? Color.parseColor("#241FA968")
+                : (isLight ? Color.parseColor("#14000000") : Color.parseColor("#22FFFFFF")));
+        final int tagColor = isSelected ? Color.WHITE
+                : ("BEST".equals(tagLabel) ? BADGE_GREEN : secondaryText);
+
+        final TextView badge = new TextView(context);
+        badge.setText(tagLabel);
+        badge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9);
+        badge.setTypeface(null, Typeface.BOLD);
+        badge.setTextColor(tagColor);
+        badge.setBackground(roundedDrawable(tagBg, dpToPx(5)));
+        badge.setPadding((int) dpToPx(5), (int) dpToPx(2), (int) dpToPx(5), (int) dpToPx(2));
+        topRow.addView(badge);
+
+        card.addView(topRow);
+
+        final long bytes = getWrappedAudioStreams().getSizeInBytes(idx);
+        final String sizePart = bytes > 0 ? formatBytes(bytes) + " • " : "";
+        final String coverPart = fmt == MediaFormat.M4A ? "M4A • Cover Art" : fmtLabel;
+
+        final TextView subView = new TextView(context);
+        subView.setText(sizePart + coverPart);
+        subView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        subView.setTextColor(secondaryText);
+        subView.setPadding(0, (int) dpToPx(4), 0, 0);
+        card.addView(subView);
+
+        card.setOnClickListener(v -> {
+            selectedKind = 'a';
+            selectedAudioIndex = idx;
+            rebuildGrids();
+        });
+
+        return card;
+    }
+
+    private long getTotalVideoBytes(final int videoIdx) {
+        if (videoIdx < 0 || videoIdx >= wrappedVideoStreams.getStreamsList().size()) {
+            return 0;
+        }
+        long total = wrappedVideoStreams.getSizeInBytes(videoIdx);
+        final SecondaryStreamHelper<AudioStream> sec = videoSecondaryStreams.get(videoIdx);
+        if (sec != null && sec.getSizeInBytes() > 0 && total > 0) {
+            total += sec.getSizeInBytes();
+        }
+        return total;
+    }
+
+    private static String shortCodecTag(@Nullable final String rawCodec,
+                                        @Nullable final MediaFormat fmt) {
+        if (rawCodec != null && !rawCodec.trim().isEmpty()) {
+            final String lower = rawCodec.toLowerCase(Locale.ROOT);
+            if (lower.contains("av01") || lower.contains("av1")) {
+                return "AV1";
+            }
+            if (lower.contains("vp9") || lower.contains("vp09")) {
+                return "VP9";
+            }
+            if (lower.contains("avc") || lower.contains("h264")) {
+                return "H.264";
+            }
+            if (lower.contains("hev") || lower.contains("hvc") || lower.contains("265")) {
+                return "HEVC";
+            }
+        }
+        if (fmt == MediaFormat.MPEG_4) {
+            return "H.264";
+        }
+        if (fmt == MediaFormat.WEBM) {
+            return "VP9";
+        }
+        return "Other";
+    }
+
+    private static String compactBadge(@Nullable final String rawCodec,
+                                       @Nullable final MediaFormat fmt) {
+        final String tag = shortCodecTag(rawCodec, fmt);
+        return "H.264".equals(tag) ? "H264" : tag;
+    }
+
+    private static String formatBytes(final long bytes) {
+        if (bytes < 1024L * 1024L) {
+            return String.format(Locale.US, "%.0f KB", bytes / 1024.0);
+        }
+        if (bytes < 1024L * 1024L * 1024L) {
+            return String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0));
+        }
+        return String.format(Locale.US, "%.2f GB", bytes / (1024.0 * 1024.0 * 1024.0));
     }
 
     private static String formatDuration(final long totalSeconds) {
@@ -467,7 +836,6 @@ public class DownloadDialog extends DialogFragment
                     }
                 }
             } catch (final Exception ignored) {
-                // ignore thumbnail load error
             } finally {
                 if (conn != null) {
                     conn.disconnect();
@@ -478,175 +846,128 @@ public class DownloadDialog extends DialogFragment
         loader.start();
     }
 
-    private void setupQuickActionButtons() {
-        dialogBinding.snapDownloadBtn.setOnClickListener(v -> {
-            if (downloadManager != null) {
-                prepareSelectedDownload();
-            }
-        });
-
-        dialogBinding.snapQuickVideoBtn.setOnClickListener(v -> {
-            if (downloadManager == null || videoStreamsAdapter.getCount() == 0) {
-                return;
-            }
-            final List<VideoStream> list = wrappedVideoStreams.getStreamsList();
-            int bestIdx = selectedVideoIndex;
-            for (int i = 0; i < list.size(); i++) {
-                final VideoStream vs = list.get(i);
-                if (vs.getFormat() == MediaFormat.MPEG_4 && parseHeight(vs) <= 1080) {
-                    bestIdx = i;
-                    break;
-                }
-            }
-            selectedVideoIndex = Math.max(0, Math.min(bestIdx, list.size() - 1));
-            dialogBinding.videoButton.setChecked(true);
-            setupVideoSpinner();
-            prepareSelectedDownload();
-        });
-
-        dialogBinding.snapQuickAudioBtn.setOnClickListener(v -> {
-            if (downloadManager == null || audioStreamsAdapter.getCount() == 0) {
-                return;
-            }
-            final List<AudioStream> list = getWrappedAudioStreams().getStreamsList();
-            int bestAudioIdx = selectedAudioIndex;
-            for (int i = 0; i < list.size(); i++) {
-                if (list.get(i).getFormat() == MediaFormat.M4A) {
-                    bestAudioIdx = i;
-                    break;
-                }
-            }
-            selectedAudioIndex = Math.max(0, Math.min(bestAudioIdx, list.size() - 1));
-            dialogBinding.audioButton.setChecked(true);
-            setupAudioSpinner();
-            prepareSelectedDownload();
-        });
-    }
-
-    private void setActionButtonsEnabled(final boolean enabled) {
-        if (okButton != null) {
-            okButton.setEnabled(enabled);
-        }
-        if (dialogBinding != null) {
-            final float alpha = enabled ? 1.0f : 0.5f;
-            dialogBinding.snapDownloadBtn.setEnabled(enabled);
-            dialogBinding.snapDownloadBtn.setAlpha(alpha);
-            dialogBinding.snapQuickVideoBtn.setEnabled(enabled);
-            dialogBinding.snapQuickVideoBtn.setAlpha(alpha);
-            dialogBinding.snapQuickAudioBtn.setEnabled(enabled);
-            dialogBinding.snapQuickAudioBtn.setAlpha(alpha);
-        }
-    }
-
-    private void updateCodecBadge() {
-        if (dialogBinding == null) {
+    private void saveThumbnailCover() {
+        final String thumbUrl = pickBestThumbnailUrl(currentInfo.getThumbnails());
+        if (thumbUrl == null) {
             return;
         }
-        final int checkedId = dialogBinding.videoAudioGroup.getCheckedRadioButtonId();
-        if (checkedId == R.id.video_button
-                && selectedVideoIndex >= 0
-                && selectedVideoIndex < videoStreamsAdapter.getCount()) {
-            final VideoStream vs = videoStreamsAdapter.getItem(selectedVideoIndex);
-            final MediaFormat fmt = vs.getFormat();
-            final String fmtName = fmt != null ? fmt.getName() : "VIDEO";
-            final String codec = prettyCodecName(vs.getCodec(), fmt);
-            final String fpsPart = vs.getFps() > 30 ? vs.getFps() + "fps" : "";
-            final String coverHint = fmt == MediaFormat.MPEG_4 ? " • ✓ Cover Art" : "";
-            final String text = "Video: " + vs.getResolution()
-                    + (fpsPart.isEmpty() ? "" : " " + fpsPart)
-                    + " • Codec: " + codec
-                    + " • " + fmtName
-                    + coverHint;
-            dialogBinding.snapCodecBadge.setText(text);
-            dialogBinding.snapCodecBadge.setVisibility(View.VISIBLE);
-        } else if (checkedId == R.id.audio_button
-                && selectedAudioIndex >= 0
-                && selectedAudioIndex < audioStreamsAdapter.getCount()) {
-            final AudioStream as = audioStreamsAdapter.getItem(selectedAudioIndex);
-            final MediaFormat fmt = as.getFormat();
-            final String fmtName = fmt != null ? fmt.getName() : "AUDIO";
-            final String codec = prettyCodecName(as.getCodec(), fmt);
-            final String kbps = as.getAverageBitrate() > 0
-                    ? " • " + as.getAverageBitrate() + " kbps" : "";
-            final String coverHint = fmt == MediaFormat.M4A ? " • ✓ Cover Art" : "";
-            final String text = "Audio: " + fmtName
-                    + " • Codec: " + codec
-                    + kbps
-                    + coverHint;
-            dialogBinding.snapCodecBadge.setText(text);
-            dialogBinding.snapCodecBadge.setVisibility(View.VISIBLE);
-        } else if (checkedId == R.id.subtitle_button
-                && selectedSubtitleIndex >= 0
-                && selectedSubtitleIndex < subtitleStreamsAdapter.getCount()) {
-            final SubtitlesStream ss = subtitleStreamsAdapter.getItem(selectedSubtitleIndex);
-            final String fmtName = ss.getFormat() != null ? ss.getFormat().getName() : "SUB";
-            dialogBinding.snapCodecBadge.setText("Subtitle: " + ss.getLanguageTag() + " • " + fmtName);
-            dialogBinding.snapCodecBadge.setVisibility(View.VISIBLE);
-        } else {
-            dialogBinding.snapCodecBadge.setVisibility(View.GONE);
+        if (mainStorageVideo == null
+                || mainStorageVideo.isDirect() == NewPipeSettings.useStorageAccessFramework(context)
+                || mainStorageVideo.isInvalidSafStorage()) {
+            Toast.makeText(context, getString(R.string.no_dir_yet), Toast.LENGTH_LONG).show();
+            filenameTmp = getNameEditText() + ".jpg";
+            mimeTmp = "image/jpeg";
+            launchDirectoryPicker(requestDownloadPickVideoFolderLauncher);
+            return;
         }
-    }
+        Toast.makeText(context, "Saving HD cover...", Toast.LENGTH_SHORT).show();
+        final String fileName = getNameEditText() + "_cover.jpg";
+        final Context appCtx = context.getApplicationContext();
+        final Thread t = new Thread(() -> {
+            HttpURLConnection conn = null;
+            try {
+                conn = (HttpURLConnection) new URL(thumbUrl).openConnection();
+                conn.setConnectTimeout(8000);
+                conn.setReadTimeout(8000);
+                conn.setInstanceFollowRedirects(true);
+                conn.setRequestProperty("User-Agent", DownloaderImpl.USER_AGENT);
+                final ByteArrayOutputStream raw = new ByteArrayOutputStream();
+                final byte[] buf = new byte[8192];
+                try (InputStream in = conn.getInputStream()) {
+                    int n;
+                    while ((n = in.read(buf)) != -1) {
+                        raw.write(buf, 0, n);
+                    }
+                }
+                final Bitmap bmp = BitmapFactory.decodeByteArray(raw.toByteArray(), 0, raw.size());
+                if (bmp == null) {
+                    throw new IOException("Invalid image");
+                }
+                final ByteArrayOutputStream jpg = new ByteArrayOutputStream();
+                bmp.compress(Bitmap.CompressFormat.JPEG, 95, jpg);
+                bmp.recycle();
 
-    private static String prettyCodecName(@Nullable final String rawCodec,
-                                        @Nullable final MediaFormat fmt) {
-        if (rawCodec != null && !rawCodec.trim().isEmpty()) {
-            final String lower = rawCodec.toLowerCase(Locale.ROOT);
-            if (lower.contains("av01") || lower.contains("av1")) {
-                return "AV1";
+                mainStorageVideo.mkdirs();
+                final StoredFileHelper out = mainStorageVideo.createUniqueFile(fileName, "image/jpeg");
+                if (out == null || !out.canWrite()) {
+                    throw new IOException("Cannot write thumbnail");
+                }
+                try (SharpStream s = out.getStream()) {
+                    s.write(jpg.toByteArray());
+                    s.flush();
+                }
+                scanUri(appCtx, out.getUri());
+                if (isAdded()) {
+                    requireActivity().runOnUiThread(() -> Toast.makeText(appCtx,
+                            "Cover saved: " + out.getName(), Toast.LENGTH_SHORT).show());
+                }
+            } catch (final Exception e) {
+                if (isAdded()) {
+                    requireActivity().runOnUiThread(() -> Toast.makeText(appCtx,
+                            "Cover save failed", Toast.LENGTH_SHORT).show());
+                }
+            } finally {
+                if (conn != null) {
+                    conn.disconnect();
+                }
             }
-            if (lower.contains("vp9") || lower.contains("vp09")) {
-                return "VP9";
-            }
-            if (lower.contains("vp8")) {
-                return "VP8";
-            }
-            if (lower.contains("avc") || lower.contains("h264")) {
-                return "H.264 (AVC)";
-            }
-            if (lower.contains("hev") || lower.contains("hvc") || lower.contains("265")) {
-                return "HEVC (H.265)";
-            }
-            if (lower.contains("mp4a")) {
-                return "AAC";
-            }
-            if (lower.contains("opus")) {
-                return "OPUS";
-            }
-            return rawCodec.toUpperCase(Locale.ROOT);
-        }
-        if (fmt == MediaFormat.MPEG_4 || fmt == MediaFormat.M4A) {
-            return "H.264 / AAC";
-        }
-        if (fmt == MediaFormat.WEBM) {
-            return "VP9";
-        }
-        if (fmt == MediaFormat.WEBMA_OPUS) {
-            return "OPUS";
-        }
-        return "Auto";
-    }
-
-    private void initToolbar(final Toolbar toolbar) {
-        if (DEBUG) {
-            Log.d(TAG, "initToolbar() called with: toolbar = [" + toolbar + "]");
-        }
-
-        toolbar.setTitle("SnapFetch Download");
-        toolbar.setNavigationIcon(R.drawable.ic_arrow_back);
-        toolbar.inflateMenu(R.menu.dialog_url);
-        toolbar.setNavigationOnClickListener(v -> dismiss());
-        toolbar.setNavigationContentDescription(R.string.cancel);
-
-        okButton = toolbar.getMenu().findItem(R.id.okay);
-        okButton.setEnabled(false);
-
-        toolbar.setOnMenuItemClickListener(item -> {
-            if (item.getItemId() == R.id.okay) {
-                prepareSelectedDownload();
-                return true;
-            }
-            return false;
         });
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private static void scanUri(@NonNull final Context ctx, @Nullable final Uri uri) {
+        if (uri == null) {
+            return;
+        }
+        if ("file".equalsIgnoreCase(uri.getScheme()) && uri.getPath() != null) {
+            MediaScannerConnection.scanFile(ctx, new String[]{uri.getPath()}, null, null);
+        } else if ("content".equalsIgnoreCase(uri.getScheme())
+                && "com.android.externalstorage.documents".equals(uri.getAuthority())) {
+            try {
+                final String[] split = DocumentsContract.getDocumentId(uri).split(":", 2);
+                if (split.length == 2 && "primary".equalsIgnoreCase(split[0])) {
+                    final String path = Environment.getExternalStorageDirectory() + "/" + split[1];
+                    MediaScannerConnection.scanFile(ctx, new String[]{path}, null, null);
+                }
+            } catch (final Exception ignored) {
+            }
+        }
+    }
+
+    private void showSubtitlePickerDialog() {
+        final List<SubtitlesStream> subs = wrappedSubtitleStreams.getStreamsList();
+        if (subs.isEmpty()) {
+            Toast.makeText(context, "No subtitles available", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        final String[] labels = new String[subs.size()];
+        for (int i = 0; i < subs.size(); i++) {
+            final SubtitlesStream s = subs.get(i);
+            final String fmt = s.getFormat() != null ? s.getFormat().getName() : "SUB";
+            labels[i] = s.getDisplayLanguageName() + " (" + s.getLanguageTag() + ") • " + fmt;
+        }
+        new AlertDialog.Builder(context)
+                .setTitle("Download Subtitles")
+                .setItems(labels, (d, which) -> {
+                    selectedSubtitleIndex = which;
+                    selectedKind = 's';
+                    prepareSelectedDownload();
+                })
+                .setNegativeButton(R.string.cancel, null)
+                .show();
+    }
+
+    private GradientDrawable roundedDrawable(final int color, final float radiusPx) {
+        final GradientDrawable gd = new GradientDrawable();
+        gd.setColor(color);
+        gd.setCornerRadius(radiusPx);
+        return gd;
+    }
+
+    private float dpToPx(final float dp) {
+        return TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, dp,
+                requireContext().getResources().getDisplayMetrics());
     }
 
     @Override
@@ -667,213 +988,18 @@ public class DownloadDialog extends DialogFragment
         Bridge.saveInstanceState(this, outState);
     }
 
-
-    /*//////////////////////////////////////////////////////////////////////////
-    // Video, audio and subtitle spinners
-    //////////////////////////////////////////////////////////////////////////*/
-
     private void fetchStreamsSize() {
         disposables.clear();
         disposables.add(StreamInfoWrapper.fetchMoreInfoForWrapper(wrappedVideoStreams)
-                .subscribe(result -> {
-                    if (dialogBinding != null
-                            && dialogBinding.videoAudioGroup.getCheckedRadioButtonId()
-                            == R.id.video_button) {
-                        setupVideoSpinner();
-                    }
-                }, throwable -> ErrorUtil.showSnackbar(context,
-                        new ErrorInfo(throwable, UserAction.DOWNLOAD_OPEN_DIALOG,
-                                "Downloading video stream size", currentInfo))));
+                .subscribe(result -> rebuildGrids(),
+                        throwable -> ErrorUtil.showSnackbar(context,
+                                new ErrorInfo(throwable, UserAction.DOWNLOAD_OPEN_DIALOG,
+                                        "Downloading video stream size", currentInfo))));
         disposables.add(StreamInfoWrapper.fetchMoreInfoForWrapper(getWrappedAudioStreams())
-                .subscribe(result -> {
-                    if (dialogBinding != null
-                            && dialogBinding.videoAudioGroup.getCheckedRadioButtonId()
-                            == R.id.audio_button) {
-                        setupAudioSpinner();
-                    }
-                }, throwable -> ErrorUtil.showSnackbar(context,
-                        new ErrorInfo(throwable, UserAction.DOWNLOAD_OPEN_DIALOG,
-                                "Downloading audio stream size", currentInfo))));
-        disposables.add(StreamInfoWrapper.fetchMoreInfoForWrapper(wrappedSubtitleStreams)
-                .subscribe(result -> {
-                    if (dialogBinding != null
-                            && dialogBinding.videoAudioGroup.getCheckedRadioButtonId()
-                            == R.id.subtitle_button) {
-                        setupSubtitleSpinner();
-                    }
-                }, throwable -> ErrorUtil.showSnackbar(context,
-                        new ErrorInfo(throwable, UserAction.DOWNLOAD_OPEN_DIALOG,
-                                "Downloading subtitle stream size", currentInfo))));
-    }
-
-    private void setupAudioTrackSpinner() {
-        if (getContext() == null) {
-            return;
-        }
-
-        dialogBinding.audioTrackSpinner.setAdapter(audioTrackAdapter);
-        dialogBinding.audioTrackSpinner.setSelection(selectedAudioTrackIndex);
-    }
-
-    private void setupAudioSpinner() {
-        if (getContext() == null || dialogBinding == null) {
-            return;
-        }
-
-        dialogBinding.qualitySpinner.setVisibility(View.GONE);
-        setRadioButtonsState(true);
-        dialogBinding.audioStreamSpinner.setAdapter(audioStreamsAdapter);
-        if (selectedAudioIndex >= 0 && selectedAudioIndex < audioStreamsAdapter.getCount()) {
-            dialogBinding.audioStreamSpinner.setSelection(selectedAudioIndex);
-        }
-        dialogBinding.audioStreamSpinner.setVisibility(View.VISIBLE);
-        dialogBinding.audioTrackSpinner.setVisibility(
-                wrappedAudioTracks.size() > 1 ? View.VISIBLE : View.GONE);
-        dialogBinding.audioTrackPresentInVideoText.setVisibility(View.GONE);
-        updateCodecBadge();
-    }
-
-    private void setupVideoSpinner() {
-        if (getContext() == null || dialogBinding == null) {
-            return;
-        }
-
-        dialogBinding.qualitySpinner.setAdapter(videoStreamsAdapter);
-        if (selectedVideoIndex >= 0 && selectedVideoIndex < videoStreamsAdapter.getCount()) {
-            dialogBinding.qualitySpinner.setSelection(selectedVideoIndex);
-        }
-        dialogBinding.qualitySpinner.setVisibility(View.VISIBLE);
-        setRadioButtonsState(true);
-        dialogBinding.audioStreamSpinner.setVisibility(View.GONE);
-        onVideoStreamSelected();
-        updateCodecBadge();
-    }
-
-    private void onVideoStreamSelected() {
-        if (videoStreamsAdapter.getCount() == 0
-                || selectedVideoIndex < 0
-                || selectedVideoIndex >= videoStreamsAdapter.getCount()) {
-            return;
-        }
-        final boolean isVideoOnly = videoStreamsAdapter.getItem(selectedVideoIndex).isVideoOnly();
-
-        dialogBinding.audioTrackSpinner.setVisibility(
-                isVideoOnly && wrappedAudioTracks.size() > 1 ? View.VISIBLE : View.GONE);
-        dialogBinding.audioTrackPresentInVideoText.setVisibility(
-                !isVideoOnly && wrappedAudioTracks.size() > 1 ? View.VISIBLE : View.GONE);
-    }
-
-    private void setupSubtitleSpinner() {
-        if (getContext() == null || dialogBinding == null) {
-            return;
-        }
-
-        dialogBinding.qualitySpinner.setAdapter(subtitleStreamsAdapter);
-        if (selectedSubtitleIndex >= 0
-                && selectedSubtitleIndex < subtitleStreamsAdapter.getCount()) {
-            dialogBinding.qualitySpinner.setSelection(selectedSubtitleIndex);
-        }
-        dialogBinding.qualitySpinner.setVisibility(View.VISIBLE);
-        setRadioButtonsState(true);
-        dialogBinding.audioStreamSpinner.setVisibility(View.GONE);
-        dialogBinding.audioTrackSpinner.setVisibility(View.GONE);
-        dialogBinding.audioTrackPresentInVideoText.setVisibility(View.GONE);
-        updateCodecBadge();
-    }
-
-
-    /*//////////////////////////////////////////////////////////////////////////
-    // Activity results
-    //////////////////////////////////////////////////////////////////////////*/
-
-    private void requestDownloadPickAudioFolderResult(final ActivityResult result) {
-        requestDownloadPickFolderResult(
-                result, getString(R.string.download_path_audio_key), DownloadManager.TAG_AUDIO);
-    }
-
-    private void requestDownloadPickVideoFolderResult(final ActivityResult result) {
-        requestDownloadPickFolderResult(
-                result, getString(R.string.download_path_video_key), DownloadManager.TAG_VIDEO);
-    }
-
-    private void requestDownloadSaveAsResult(@NonNull final ActivityResult result) {
-        if (result.getResultCode() != Activity.RESULT_OK) {
-            return;
-        }
-
-        if (result.getData() == null || result.getData().getData() == null) {
-            showFailedDialog(R.string.general_error);
-            return;
-        }
-
-        if (FilePickerActivityHelper.isOwnFileUri(context, result.getData().getData())) {
-            final File file = Utils.getFileForUri(result.getData().getData());
-            checkSelectedDownload(null, Uri.fromFile(file), file.getName(),
-                    StoredFileHelper.DEFAULT_MIME);
-            return;
-        }
-
-        final DocumentFile docFile = DocumentFile.fromSingleUri(context,
-                result.getData().getData());
-        if (docFile == null) {
-            showFailedDialog(R.string.general_error);
-            return;
-        }
-
-        checkSelectedDownload(null, result.getData().getData(), docFile.getName(),
-                docFile.getType());
-    }
-
-    private void requestDownloadPickFolderResult(@NonNull final ActivityResult result,
-                                                 final String key,
-                                                 final String tag) {
-        if (result.getResultCode() != Activity.RESULT_OK) {
-            return;
-        }
-
-        if (result.getData() == null || result.getData().getData() == null) {
-            showFailedDialog(R.string.general_error);
-            return;
-        }
-
-        Uri uri = result.getData().getData();
-        if (FilePickerActivityHelper.isOwnFileUri(context, uri)) {
-            uri = Uri.fromFile(Utils.getFileForUri(uri));
-        } else {
-            context.grantUriPermission(context.getPackageName(), uri,
-                    StoredDirectoryHelper.PERMISSION_FLAGS);
-        }
-
-        PreferenceManager.getDefaultSharedPreferences(context).edit().putString(key,
-                uri.toString()).apply();
-
-        try {
-            final StoredDirectoryHelper mainStorage = new StoredDirectoryHelper(context, uri, tag);
-            checkSelectedDownload(mainStorage, mainStorage.findFile(filenameTmp),
-                    filenameTmp, mimeTmp);
-        } catch (final IOException e) {
-            showFailedDialog(R.string.general_error);
-        }
-    }
-
-    /*//////////////////////////////////////////////////////////////////////////
-    // Listeners
-    //////////////////////////////////////////////////////////////////////////*/
-
-    @Override
-    public void onCheckedChanged(final RadioGroup group, @IdRes final int checkedId) {
-        boolean flag = true;
-
-        if (checkedId == R.id.audio_button) {
-            setupAudioSpinner();
-        } else if (checkedId == R.id.video_button) {
-            setupVideoSpinner();
-        } else if (checkedId == R.id.subtitle_button) {
-            setupSubtitleSpinner();
-            flag = false;
-        }
-
-        dialogBinding.threads.setEnabled(flag);
+                .subscribe(result -> rebuildGrids(),
+                        throwable -> ErrorUtil.showSnackbar(context,
+                                new ErrorInfo(throwable, UserAction.DOWNLOAD_OPEN_DIALOG,
+                                        "Downloading audio stream size", currentInfo))));
     }
 
     @Override
@@ -881,51 +1007,13 @@ public class DownloadDialog extends DialogFragment
                                final View view,
                                final int position,
                                final long id) {
-        final int parentId = parent.getId();
-        if (parentId == R.id.quality_spinner) {
-            final int checkedRadioButtonId = dialogBinding.videoAudioGroup
-                    .getCheckedRadioButtonId();
-            if (checkedRadioButtonId == R.id.video_button) {
-                selectedVideoIndex = position;
-                onVideoStreamSelected();
-            } else if (checkedRadioButtonId == R.id.subtitle_button) {
-                selectedSubtitleIndex = position;
-            }
-            onItemSelectedSetFileName();
-            updateCodecBadge();
-        } else if (parentId == R.id.audio_track_spinner) {
+        if (parent.getId() == R.id.audio_track_spinner) {
             final boolean trackChanged = selectedAudioTrackIndex != position;
             selectedAudioTrackIndex = position;
             if (trackChanged) {
                 updateSecondaryStreams();
+                rebuildGrids();
                 fetchStreamsSize();
-            }
-        } else if (parentId == R.id.audio_stream_spinner) {
-            selectedAudioIndex = position;
-            updateCodecBadge();
-        }
-    }
-
-    private void onItemSelectedSetFileName() {
-        final String fileName = FilenameUtils.createFilename(getContext(), currentInfo.getName());
-        final String prevFileName = Optional.ofNullable(dialogBinding.fileName.getText())
-                .map(Object::toString)
-                .orElse("");
-
-        if (prevFileName.isEmpty()
-                || prevFileName.equals(fileName)
-                || prevFileName.startsWith(getString(R.string.caption_file_name, fileName, ""))) {
-            final int radioButtonId = dialogBinding.videoAudioGroup
-                    .getCheckedRadioButtonId();
-            if (radioButtonId == R.id.audio_button || radioButtonId == R.id.video_button) {
-                if (!prevFileName.equals(fileName)) {
-                    dialogBinding.fileName.setText(fileName);
-                }
-            } else if (radioButtonId == R.id.subtitle_button) {
-                final String setSubtitleLanguageCode = subtitleStreamsAdapter
-                        .getItem(selectedSubtitleIndex).getLanguageTag();
-                dialogBinding.fileName.setText(getString(
-                        R.string.caption_file_name, fileName, setSubtitleLanguageCode));
             }
         }
     }
@@ -934,71 +1022,8 @@ public class DownloadDialog extends DialogFragment
     public void onNothingSelected(final AdapterView<?> parent) {
     }
 
-
-    /*//////////////////////////////////////////////////////////////////////////
-    // Download
-    //////////////////////////////////////////////////////////////////////////*/
-
-    protected void setupDownloadOptions() {
-        setRadioButtonsState(false);
-        setupAudioTrackSpinner();
-
-        final boolean isVideoStreamsAvailable = videoStreamsAdapter.getCount() > 0;
-        final boolean isAudioStreamsAvailable = audioStreamsAdapter.getCount() > 0;
-        final boolean isSubtitleStreamsAvailable = subtitleStreamsAdapter.getCount() > 0;
-
-        dialogBinding.audioButton.setVisibility(isAudioStreamsAvailable ? View.VISIBLE
-                : View.GONE);
-        dialogBinding.videoButton.setVisibility(isVideoStreamsAvailable ? View.VISIBLE
-                : View.GONE);
-        dialogBinding.subtitleButton.setVisibility(isSubtitleStreamsAvailable
-                ? View.VISIBLE : View.GONE);
-
-        dialogBinding.snapQuickVideoBtn.setVisibility(isVideoStreamsAvailable ? View.VISIBLE
-                : View.GONE);
-        dialogBinding.snapQuickAudioBtn.setVisibility(isAudioStreamsAvailable ? View.VISIBLE
-                : View.GONE);
-
-        prefs = PreferenceManager.getDefaultSharedPreferences(requireContext());
-        final String defaultMedia = prefs.getString(getString(R.string.last_used_download_type),
-                getString(R.string.last_download_type_video_key));
-
-        if (isVideoStreamsAvailable
-                && (defaultMedia.equals(getString(R.string.last_download_type_video_key)))) {
-            dialogBinding.videoButton.setChecked(true);
-            setupVideoSpinner();
-        } else if (isAudioStreamsAvailable
-                && (defaultMedia.equals(getString(R.string.last_download_type_audio_key)))) {
-            dialogBinding.audioButton.setChecked(true);
-            setupAudioSpinner();
-        } else if (isSubtitleStreamsAvailable
-                && (defaultMedia.equals(getString(R.string.last_download_type_subtitle_key)))) {
-            dialogBinding.subtitleButton.setChecked(true);
-            setupSubtitleSpinner();
-        } else if (isVideoStreamsAvailable) {
-            dialogBinding.videoButton.setChecked(true);
-            setupVideoSpinner();
-        } else if (isAudioStreamsAvailable) {
-            dialogBinding.audioButton.setChecked(true);
-            setupAudioSpinner();
-        } else if (isSubtitleStreamsAvailable) {
-            dialogBinding.subtitleButton.setChecked(true);
-            setupSubtitleSpinner();
-        } else {
-            Toast.makeText(getContext(), R.string.no_streams_available_download,
-                    Toast.LENGTH_SHORT).show();
-            dismiss();
-        }
-    }
-
-    private void setRadioButtonsState(final boolean enabled) {
-        dialogBinding.audioButton.setEnabled(enabled);
-        dialogBinding.videoButton.setEnabled(enabled);
-        dialogBinding.subtitleButton.setEnabled(enabled);
-    }
-
     private StreamInfoWrapper<AudioStream> getWrappedAudioStreams() {
-        if (selectedAudioTrackIndex < 0 || selectedAudioTrackIndex > wrappedAudioTracks.size()) {
+        if (selectedAudioTrackIndex < 0 || selectedAudioTrackIndex >= wrappedAudioTracks.size()) {
             return StreamInfoWrapper.empty();
         }
         return wrappedAudioTracks.getTracksList().get(selectedAudioTrackIndex);
@@ -1006,27 +1031,22 @@ public class DownloadDialog extends DialogFragment
 
     private int getSubtitleIndexBy(@NonNull final List<SubtitlesStream> streams) {
         final Localization preferredLocalization = NewPipe.getPreferredLocalization();
-
         int candidate = 0;
         for (int i = 0; i < streams.size(); i++) {
             final Locale streamLocale = streams.get(i).getLocale();
-
             final boolean languageEquals = streamLocale.getLanguage() != null
                     && preferredLocalization.getLanguageCode() != null
                     && streamLocale.getLanguage()
                     .equals(new Locale(preferredLocalization.getLanguageCode()).getLanguage());
             final boolean countryEquals = streamLocale.getCountry() != null
                     && streamLocale.getCountry().equals(preferredLocalization.getCountryCode());
-
             if (languageEquals) {
                 if (countryEquals) {
                     return i;
                 }
-
                 candidate = i;
             }
         }
-
         return candidate;
     }
 
@@ -1034,7 +1054,6 @@ public class DownloadDialog extends DialogFragment
     private String getNameEditText() {
         final String str = Objects.requireNonNull(dialogBinding.fileName.getText()).toString()
                 .trim();
-
         return FilenameUtils.createFilename(context, str.isEmpty() ? currentInfo.getName() : str);
     }
 
@@ -1051,6 +1070,73 @@ public class DownloadDialog extends DialogFragment
                 context);
     }
 
+    private void requestDownloadPickAudioFolderResult(final ActivityResult result) {
+        requestDownloadPickFolderResult(
+                result, getString(R.string.download_path_audio_key), DownloadManager.TAG_AUDIO);
+    }
+
+    private void requestDownloadPickVideoFolderResult(final ActivityResult result) {
+        requestDownloadPickFolderResult(
+                result, getString(R.string.download_path_video_key), DownloadManager.TAG_VIDEO);
+    }
+
+    private void requestDownloadSaveAsResult(@NonNull final ActivityResult result) {
+        if (result.getResultCode() != Activity.RESULT_OK) {
+            return;
+        }
+        if (result.getData() == null || result.getData().getData() == null) {
+            showFailedDialog(R.string.general_error);
+            return;
+        }
+        if (FilePickerActivityHelper.isOwnFileUri(context, result.getData().getData())) {
+            final File file = Utils.getFileForUri(result.getData().getData());
+            checkSelectedDownload(null, Uri.fromFile(file), file.getName(),
+                    StoredFileHelper.DEFAULT_MIME);
+            return;
+        }
+        final DocumentFile docFile = DocumentFile.fromSingleUri(context,
+                result.getData().getData());
+        if (docFile == null) {
+            showFailedDialog(R.string.general_error);
+            return;
+        }
+        checkSelectedDownload(null, result.getData().getData(), docFile.getName(),
+                docFile.getType());
+    }
+
+    private void requestDownloadPickFolderResult(@NonNull final ActivityResult result,
+                                                 final String key,
+                                                 final String tag) {
+        if (result.getResultCode() != Activity.RESULT_OK) {
+            return;
+        }
+        if (result.getData() == null || result.getData().getData() == null) {
+            showFailedDialog(R.string.general_error);
+            return;
+        }
+        Uri uri = result.getData().getData();
+        if (FilePickerActivityHelper.isOwnFileUri(context, uri)) {
+            uri = Uri.fromFile(Utils.getFileForUri(uri));
+        } else {
+            context.grantUriPermission(context.getPackageName(), uri,
+                    StoredDirectoryHelper.PERMISSION_FLAGS);
+        }
+        PreferenceManager.getDefaultSharedPreferences(context).edit().putString(key,
+                uri.toString()).apply();
+        try {
+            final StoredDirectoryHelper mainStorage = new StoredDirectoryHelper(context, uri, tag);
+            if ("image/jpeg".equals(mimeTmp)) {
+                mainStorageVideo = mainStorage;
+                saveThumbnailCover();
+            } else {
+                checkSelectedDownload(mainStorage, mainStorage.findFile(filenameTmp),
+                        filenameTmp, mimeTmp);
+            }
+        } catch (final IOException e) {
+            showFailedDialog(R.string.general_error);
+        }
+    }
+
     private void prepareSelectedDownload() {
         final StoredDirectoryHelper mainStorage;
         final MediaFormat format;
@@ -1059,11 +1145,11 @@ public class DownloadDialog extends DialogFragment
 
         filenameTmp = getNameEditText().concat(".");
 
-        final int checkedRadioButtonId = dialogBinding.videoAudioGroup.getCheckedRadioButtonId();
-        if (checkedRadioButtonId == R.id.audio_button) {
+        if (selectedKind == 'a') {
             selectedMediaType = getString(R.string.last_download_type_audio_key);
             mainStorage = mainStorageAudio;
-            format = audioStreamsAdapter.getItem(selectedAudioIndex).getFormat();
+            final AudioStream as = getWrappedAudioStreams().getStreamsList().get(selectedAudioIndex);
+            format = as.getFormat();
             size = getWrappedAudioStreams().getSizeInBytes(selectedAudioIndex);
             if (format == MediaFormat.WEBMA_OPUS) {
                 mimeTmp = "audio/ogg";
@@ -1072,31 +1158,35 @@ public class DownloadDialog extends DialogFragment
                 mimeTmp = format.mimeType;
                 filenameTmp += format.getSuffix();
             }
-        } else if (checkedRadioButtonId == R.id.video_button) {
+        } else if (selectedKind == 'v') {
             selectedMediaType = getString(R.string.last_download_type_video_key);
             mainStorage = mainStorageVideo;
-            format = videoStreamsAdapter.getItem(selectedVideoIndex).getFormat();
-            size = wrappedVideoStreams.getSizeInBytes(selectedVideoIndex);
+            final VideoStream vs = wrappedVideoStreams.getStreamsList().get(selectedVideoIndex);
+            format = vs.getFormat();
+            size = getTotalVideoBytes(selectedVideoIndex);
             if (format != null) {
                 mimeTmp = format.mimeType;
                 filenameTmp += format.getSuffix();
             }
-        } else if (checkedRadioButtonId == R.id.subtitle_button) {
+        } else if (selectedKind == 's') {
             selectedMediaType = getString(R.string.last_download_type_subtitle_key);
             mainStorage = mainStorageVideo;
-            format = subtitleStreamsAdapter.getItem(selectedSubtitleIndex).getFormat();
+            final SubtitlesStream ss = wrappedSubtitleStreams.getStreamsList()
+                    .get(selectedSubtitleIndex);
+            format = ss.getFormat();
             size = wrappedSubtitleStreams.getSizeInBytes(selectedSubtitleIndex);
             if (format != null) {
                 mimeTmp = format.mimeType;
             }
-
             if (format == MediaFormat.TTML) {
-                filenameTmp += MediaFormat.SRT.getSuffix();
+                filenameTmp = getNameEditText() + "." + ss.getLanguageTag()
+                        + "." + MediaFormat.SRT.getSuffix();
             } else if (format != null) {
-                filenameTmp += format.getSuffix();
+                filenameTmp = getNameEditText() + "." + ss.getLanguageTag()
+                        + "." + format.getSuffix();
             }
         } else {
-            throw new RuntimeException("No stream selected");
+            return;
         }
 
         if (!askForSavePath && (mainStorage == null
@@ -1104,13 +1194,11 @@ public class DownloadDialog extends DialogFragment
                 || mainStorage.isInvalidSafStorage())) {
             Toast.makeText(context, getString(R.string.no_dir_yet),
                     Toast.LENGTH_LONG).show();
-
-            if (dialogBinding.videoAudioGroup.getCheckedRadioButtonId() == R.id.audio_button) {
+            if (selectedKind == 'a') {
                 launchDirectoryPicker(requestDownloadPickAudioFolderLauncher);
             } else {
                 launchDirectoryPicker(requestDownloadPickVideoFolderLauncher);
             }
-
             return;
         }
 
@@ -1119,19 +1207,14 @@ public class DownloadDialog extends DialogFragment
             if (NewPipeSettings.useStorageAccessFramework(context)) {
                 initialPath = null;
             } else {
-                final File initialSavePath;
-                if (dialogBinding.videoAudioGroup.getCheckedRadioButtonId() == R.id.audio_button) {
-                    initialSavePath = NewPipeSettings.getDir(Environment.DIRECTORY_MUSIC);
-                } else {
-                    initialSavePath = NewPipeSettings.getDir(Environment.DIRECTORY_MOVIES);
-                }
+                final File initialSavePath = selectedKind == 'a'
+                        ? NewPipeSettings.getDir(Environment.DIRECTORY_MUSIC)
+                        : NewPipeSettings.getDir(Environment.DIRECTORY_MOVIES);
                 initialPath = Uri.parse(initialSavePath.getAbsolutePath());
             }
-
             NoFileManagerSafeGuard.launchSafe(requestDownloadSaveAsLauncher,
                     StoredFileHelper.getNewPicker(context, filenameTmp, mimeTmp, initialPath), TAG,
                     context);
-
             return;
         }
 
@@ -1141,16 +1224,13 @@ public class DownloadDialog extends DialogFragment
                     Toast.LENGTH_LONG).show();
             final Intent storageSettingsIntent = new Intent(Settings.
                     ACTION_INTERNAL_STORAGE_SETTINGS);
-            if (storageSettingsIntent.resolveActivity(context.getPackageManager())
-                    != null) {
+            if (storageSettingsIntent.resolveActivity(context.getPackageManager()) != null) {
                 startActivity(storageSettingsIntent);
             }
             return;
         }
 
-        checkSelectedDownload(mainStorage, mainStorage.findFile(filenameTmp), filenameTmp,
-                mimeTmp);
-
+        checkSelectedDownload(mainStorage, mainStorage.findFile(filenameTmp), filenameTmp, mimeTmp);
         prefs.edit().putString(getString(R.string.last_used_download_type), selectedMediaType)
                 .apply();
     }
@@ -1160,7 +1240,6 @@ public class DownloadDialog extends DialogFragment
                                        final String filename,
                                        final String mime) {
         StoredFileHelper storage;
-
         try {
             if (mainStorage == null) {
                 storage = new StoredFileHelper(context, null, targetFile, "");
@@ -1207,13 +1286,11 @@ public class DownloadDialog extends DialogFragment
                         showFailedDialog(R.string.error_path_creation);
                         return;
                     }
-
                     storage = mainStorage.createFile(filename, mime);
                     if (storage == null || !storage.canWrite()) {
                         showFailedDialog(R.string.error_file_creation);
                         return;
                     }
-
                     continueSelectedDownload(storage);
                     return;
                 }
@@ -1231,24 +1308,19 @@ public class DownloadDialog extends DialogFragment
         final StoredFileHelper finalStorage = storage;
 
         if (mainStorage == null) {
-            switch (state) {
-                case Pending:
-                case Finished:
-                    askDialog.setPositiveButton(msgBtn, (dialog, which) -> {
-                        dialog.dismiss();
-                        downloadManager.forgetMission(finalStorage);
-                        continueSelectedDownload(finalStorage);
-                    });
-                    break;
+            if (state == MissionState.Pending || state == MissionState.Finished) {
+                askDialog.setPositiveButton(msgBtn, (dialog, which) -> {
+                    dialog.dismiss();
+                    downloadManager.forgetMission(finalStorage);
+                    continueSelectedDownload(finalStorage);
+                });
             }
-
             askDialog.show();
             return;
         }
 
         askDialog.setPositiveButton(msgBtn, (dialog, which) -> {
             dialog.dismiss();
-
             StoredFileHelper storageNew;
             switch (state) {
                 case Finished:
@@ -1262,12 +1334,9 @@ public class DownloadDialog extends DialogFragment
                             storageNew = new StoredFileHelper(context, mainStorage.getUri(),
                                     targetFile, mainStorage.getTag());
                         } catch (final IOException e) {
-                            Log.e(TAG, "Failed to take (or steal) the file in "
-                                    + targetFile.toString());
                             storageNew = null;
                         }
                     }
-
                     if (storageNew != null && storageNew.canWrite()) {
                         continueSelectedDownload(storageNew);
                     } else {
@@ -1284,7 +1353,6 @@ public class DownloadDialog extends DialogFragment
                     break;
             }
         });
-
         askDialog.show();
     }
 
@@ -1299,7 +1367,6 @@ public class DownloadDialog extends DialogFragment
                 storage.truncate();
             }
         } catch (final IOException e) {
-            Log.e(TAG, "Failed to truncate the file: " + storage.getUri().toString(), e);
             showFailedDialog(R.string.overwrite_failed);
             return;
         }
@@ -1314,45 +1381,37 @@ public class DownloadDialog extends DialogFragment
         String[] psArgs = null;
         long nearLength = 0;
 
-        final int checkedRadioButtonId = dialogBinding.videoAudioGroup.getCheckedRadioButtonId();
-        if (checkedRadioButtonId == R.id.audio_button) {
+        if (selectedKind == 'a') {
             kind = 'a';
-            selectedStream = audioStreamsAdapter.getItem(selectedAudioIndex);
-
+            selectedStream = getWrappedAudioStreams().getStreamsList().get(selectedAudioIndex);
             if (selectedStream.getFormat() == MediaFormat.M4A) {
                 psName = Postprocessing.ALGORITHM_M4A_NO_DASH;
             } else if (selectedStream.getFormat() == MediaFormat.WEBMA_OPUS) {
                 psName = Postprocessing.ALGORITHM_OGG_FROM_WEBM_DEMUXER;
             }
-        } else if (checkedRadioButtonId == R.id.video_button) {
+        } else if (selectedKind == 'v') {
             kind = 'v';
-            selectedStream = videoStreamsAdapter.getItem(selectedVideoIndex);
-
-            final SecondaryStreamHelper<AudioStream> secondary = videoStreamsAdapter
-                    .getAllSecondary()
-                    .get(wrappedVideoStreams.getStreamsList().indexOf(selectedStream));
+            selectedStream = wrappedVideoStreams.getStreamsList().get(selectedVideoIndex);
+            final SecondaryStreamHelper<AudioStream> secondary =
+                    videoSecondaryStreams.get(selectedVideoIndex);
 
             if (secondary != null) {
                 secondaryStream = secondary.getStream();
-
                 if (selectedStream.getFormat() == MediaFormat.MPEG_4) {
                     psName = Postprocessing.ALGORITHM_MP4_FROM_DASH_MUXER;
                 } else {
                     psName = Postprocessing.ALGORITHM_WEBM_MUXER;
                 }
-
                 final long videoSize = wrappedVideoStreams.getSizeInBytes(
                         (VideoStream) selectedStream);
-
                 if (secondary.getSizeInBytes() > 0 && videoSize > 0) {
                     nearLength = secondary.getSizeInBytes() + videoSize;
                 }
             }
-        } else if (checkedRadioButtonId == R.id.subtitle_button) {
+        } else if (selectedKind == 's') {
             threads = 1;
             kind = 's';
-            selectedStream = subtitleStreamsAdapter.getItem(selectedSubtitleIndex);
-
+            selectedStream = wrappedSubtitleStreams.getStreamsList().get(selectedSubtitleIndex);
             if (selectedStream.getFormat() == MediaFormat.TTML) {
                 psName = Postprocessing.ALGORITHM_TTML_CONVERTER;
                 psArgs = new String[]{
@@ -1365,19 +1424,14 @@ public class DownloadDialog extends DialogFragment
         }
 
         if (secondaryStream == null) {
-            urls = new String[] {
-                    selectedStream.getContent()
-            };
+            urls = new String[]{selectedStream.getContent()};
             recoveryInfo = List.of(new MissionRecoveryInfo(selectedStream));
         } else {
             if (secondaryStream.getDeliveryMethod() != PROGRESSIVE_HTTP) {
                 throw new IllegalArgumentException("Unsupported stream delivery format"
                         + secondaryStream.getDeliveryMethod());
             }
-
-            urls = new String[] {
-                    selectedStream.getContent(), secondaryStream.getContent()
-            };
+            urls = new String[]{selectedStream.getContent(), secondaryStream.getContent()};
             recoveryInfo = List.of(
                     new MissionRecoveryInfo(selectedStream),
                     new MissionRecoveryInfo(secondaryStream)
