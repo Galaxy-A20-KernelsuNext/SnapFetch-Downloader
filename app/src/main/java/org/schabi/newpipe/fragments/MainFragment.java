@@ -27,6 +27,7 @@ import androidx.preference.PreferenceManager;
 import androidx.viewpager.widget.ViewPager;
 
 import org.schabi.newpipe.BaseFragment;
+import org.schabi.newpipe.MainActivity;
 import org.schabi.newpipe.R;
 import org.schabi.newpipe.databinding.FragmentMainBinding;
 import org.schabi.newpipe.error.ErrorInfo;
@@ -153,14 +154,37 @@ public class MainFragment extends BaseFragment {
         final Context ctx = requireContext();
         final int serviceId = ServiceHelper.getSelectedServiceId(ctx);
 
-        tabsList.add(new Tab.DefaultKioskTab());
-        tabLabels.add("For you");
-
         try {
             final StreamingService service = NewPipe.getService(serviceId);
-            final String defaultKiosk = service.getKioskList().getDefaultKioskId();
-            for (final String ks : service.getKioskList().getAvailableKiosks()) {
-                if (ks == null || ks.equals(defaultKiosk)) {
+            final List<String> kiosks = new ArrayList<>(
+                    service.getKioskList().getAvailableKiosks());
+
+            String trendingId = null;
+            for (final String ks : kiosks) {
+                if (ks == null) {
+                    continue;
+                }
+                final String lower = ks.toLowerCase(Locale.ROOT);
+                if ("trending".equals(lower)
+                        || (lower.contains("trending")
+                        && !lower.contains("music")
+                        && !lower.contains("gaming")
+                        && !lower.contains("movie")
+                        && !lower.contains("podcast"))) {
+                    trendingId = ks;
+                    break;
+                }
+            }
+
+            if (trendingId != null) {
+                tabsList.add(new Tab.KioskTab(serviceId, trendingId));
+            } else {
+                tabsList.add(new Tab.DefaultKioskTab());
+            }
+            tabLabels.add("For you");
+
+            for (final String ks : kiosks) {
+                if (ks == null || ks.equals(trendingId)) {
                     continue;
                 }
                 final String lower = ks.toLowerCase(Locale.ROOT);
@@ -178,7 +202,9 @@ public class MainFragment extends BaseFragment {
                     tabLabels.add(KioskTranslator.getTranslatedKioskName(ks, ctx));
                 }
             }
-        } catch (final Exception ignored) {
+        } catch (final Exception e) {
+            tabsList.add(new Tab.DefaultKioskTab());
+            tabLabels.add("For you");
         }
 
         tabsList.add(new Tab.SubscriptionsTab());
@@ -232,6 +258,25 @@ public class MainFragment extends BaseFragment {
         }
     }
 
+    private int getAccentColor() {
+        final String hex = prefs != null
+                ? prefs.getString(MainActivity.PREF_ACCENT_COLOR, MainActivity.DEFAULT_ACCENT_HEX)
+                : MainActivity.DEFAULT_ACCENT_HEX;
+        try {
+            return Color.parseColor(hex);
+        } catch (final Exception e) {
+            return Color.parseColor(MainActivity.DEFAULT_ACCENT_HEX);
+        }
+    }
+
+    private static int blendColors(final int base, final int tint, final float ratio) {
+        final float inv = 1f - ratio;
+        final int r = Math.round(Color.red(base) * inv + Color.red(tint) * ratio);
+        final int g = Math.round(Color.green(base) * inv + Color.green(tint) * ratio);
+        final int b = Math.round(Color.blue(base) * inv + Color.blue(tint) * ratio);
+        return Color.rgb(r, g, b);
+    }
+
     private void applyPillsBarTheme() {
         if (binding == null || prefs == null) {
             return;
@@ -245,8 +290,9 @@ public class MainFragment extends BaseFragment {
                 || (getString(R.string.auto_device_theme_key).equals(themeKey)
                 && getString(R.string.black_theme_key).equals(nightKey)));
 
-        final int bg = isLight ? Color.WHITE
-                : (isBlack ? Color.BLACK : Color.parseColor("#0D1117"));
+        final int accent = getAccentColor();
+        final int bg = isLight ? blendColors(Color.WHITE, accent, 0.03f)
+                : (isBlack ? Color.BLACK : blendColors(Color.parseColor("#0D1117"), accent, 0.05f));
         binding.snapHomePillsBar.setBackgroundColor(bg);
     }
 
@@ -254,11 +300,14 @@ public class MainFragment extends BaseFragment {
         if (binding == null || getContext() == null) {
             return;
         }
+        final int accent = getAccentColor();
         final boolean isLight = ThemeHelper.isLightThemeSelected(requireContext());
-        final int activeBg = isLight ? Color.parseColor("#111827") : Color.parseColor("#F3F4F6");
-        final int activeText = isLight ? Color.WHITE : Color.parseColor("#111827");
-        final int inactiveBg = isLight ? Color.parseColor("#EFF2F7") : Color.parseColor("#1C2128");
-        final int inactiveText = isLight ? Color.parseColor("#374151") : Color.parseColor("#D1D5DB");
+        final int activeBg = accent;
+        final int activeText = Color.WHITE;
+        final int inactiveBg = isLight
+                ? Color.argb(22, Color.red(accent), Color.green(accent), Color.blue(accent))
+                : Color.argb(32, Color.red(accent), Color.green(accent), Color.blue(accent));
+        final int inactiveText = isLight ? Color.parseColor("#1F2937") : Color.parseColor("#E5E7EB");
 
         for (int i = 0; i < pillViews.size(); i++) {
             final boolean isSel = i == selectedIndex;
