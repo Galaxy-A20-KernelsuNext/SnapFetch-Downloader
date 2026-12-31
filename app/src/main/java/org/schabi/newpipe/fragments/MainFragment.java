@@ -1,27 +1,22 @@
 package org.schabi.newpipe.fragments;
 
-import static android.widget.RelativeLayout.ABOVE;
-import static android.widget.RelativeLayout.ALIGN_PARENT_BOTTOM;
-import static android.widget.RelativeLayout.ALIGN_PARENT_TOP;
-import static android.widget.RelativeLayout.BELOW;
-import static com.google.android.material.tabs.TabLayout.INDICATOR_GRAVITY_BOTTOM;
-import static com.google.android.material.tabs.TabLayout.INDICATOR_GRAVITY_TOP;
-
 import android.content.Context;
 import android.content.SharedPreferences;
-import android.content.res.ColorStateList;
 import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
-import android.util.Log;
+import android.util.TypedValue;
+import android.view.Gravity;
 import android.view.LayoutInflater;
 import android.view.Menu;
 import android.view.MenuInflater;
 import android.view.MenuItem;
 import android.view.View;
 import android.view.ViewGroup;
-import android.widget.RelativeLayout;
+import android.widget.LinearLayout;
+import android.widget.TextView;
 
-import androidx.annotation.ColorInt;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.appcompat.app.ActionBar;
@@ -31,66 +26,46 @@ import androidx.fragment.app.FragmentStatePagerAdapterMenuWorkaround;
 import androidx.preference.PreferenceManager;
 import androidx.viewpager.widget.ViewPager;
 
-import com.google.android.material.tabs.TabLayout;
-
 import org.schabi.newpipe.BaseFragment;
 import org.schabi.newpipe.R;
 import org.schabi.newpipe.databinding.FragmentMainBinding;
 import org.schabi.newpipe.error.ErrorInfo;
 import org.schabi.newpipe.error.ErrorUtil;
 import org.schabi.newpipe.error.UserAction;
+import org.schabi.newpipe.extractor.NewPipe;
+import org.schabi.newpipe.extractor.StreamingService;
 import org.schabi.newpipe.local.playlist.LocalPlaylistFragment;
 import org.schabi.newpipe.settings.tabs.Tab;
-import org.schabi.newpipe.settings.tabs.TabsManager;
+import org.schabi.newpipe.util.KioskTranslator;
 import org.schabi.newpipe.util.NavigationHelper;
 import org.schabi.newpipe.util.ServiceHelper;
 import org.schabi.newpipe.util.ThemeHelper;
-import org.schabi.newpipe.views.ScrollableTabLayout;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
-public class MainFragment extends BaseFragment implements TabLayout.OnTabSelectedListener {
+public class MainFragment extends BaseFragment {
     private FragmentMainBinding binding;
     private SelectedTabsPagerAdapter pagerAdapter;
 
     private final List<Tab> tabsList = new ArrayList<>();
-    private TabsManager tabsManager;
-
-    private boolean hasTabsChanged = false;
+    private final List<String> tabLabels = new ArrayList<>();
+    private final List<TextView> pillViews = new ArrayList<>();
+    private int selectedIndex = 0;
 
     private SharedPreferences prefs;
     private boolean youtubeRestrictedModeEnabled;
     private String youtubeRestrictedModeEnabledKey;
-    private boolean mainTabsPositionBottom;
-    private String mainTabsPositionKey;
-
-    /*//////////////////////////////////////////////////////////////////////////
-    // Fragment's LifeCycle
-    //////////////////////////////////////////////////////////////////////////*/
 
     @Override
     public void onCreate(final Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setHasOptionsMenu(true);
-        tabsManager = TabsManager.getManager(activity);
-        tabsManager.setSavedTabsListener(() -> {
-            if (DEBUG) {
-                Log.d(TAG, "TabsManager.SavedTabsChangeListener: "
-                        + "onTabsChanged called, isResumed = " + isResumed());
-            }
-            if (isResumed()) {
-                setupTabs();
-            } else {
-                hasTabsChanged = true;
-            }
-        });
 
         prefs = PreferenceManager.getDefaultSharedPreferences(requireContext());
         youtubeRestrictedModeEnabledKey = getString(R.string.youtube_restricted_mode_enabled);
         youtubeRestrictedModeEnabled = prefs.getBoolean(youtubeRestrictedModeEnabledKey, false);
-        mainTabsPositionKey = getString(R.string.main_tabs_position_key);
-        mainTabsPositionBottom = prefs.getBoolean(mainTabsPositionKey, false);
     }
 
     @Override
@@ -103,38 +78,36 @@ public class MainFragment extends BaseFragment implements TabLayout.OnTabSelecte
     @Override
     protected void initViews(final View rootView, final Bundle savedInstanceState) {
         super.initViews(rootView, savedInstanceState);
-
         binding = FragmentMainBinding.bind(rootView);
 
-        binding.mainTabLayout.setupWithViewPager(binding.pager);
-        binding.mainTabLayout.addOnTabSelectedListener(this);
+        binding.pager.addOnPageChangeListener(new ViewPager.SimpleOnPageChangeListener() {
+            @Override
+            public void onPageSelected(final int position) {
+                selectedIndex = position;
+                updatePillStyles();
+                scrollPillIntoView(position);
+            }
+        });
 
         setupTabs();
-        updateTabLayoutPosition();
     }
 
     @Override
     public void onResume() {
         super.onResume();
-
-        final boolean newYoutubeRestrictedModeEnabled =
-                prefs.getBoolean(youtubeRestrictedModeEnabledKey, false);
-        if (youtubeRestrictedModeEnabled != newYoutubeRestrictedModeEnabled || hasTabsChanged) {
-            youtubeRestrictedModeEnabled = newYoutubeRestrictedModeEnabled;
+        final boolean newRestricted = prefs.getBoolean(youtubeRestrictedModeEnabledKey, false);
+        if (youtubeRestrictedModeEnabled != newRestricted) {
+            youtubeRestrictedModeEnabled = newRestricted;
             setupTabs();
-        }
-
-        final boolean newMainTabsPosition = prefs.getBoolean(mainTabsPositionKey, false);
-        if (mainTabsPositionBottom != newMainTabsPosition) {
-            mainTabsPositionBottom = newMainTabsPosition;
-            updateTabLayoutPosition();
+        } else {
+            applyPillsBarTheme();
+            updatePillStyles();
         }
     }
 
     @Override
     public void onDestroy() {
         super.onDestroy();
-        tabsManager.unsetSavedTabsListener();
         if (binding != null) {
             binding.pager.setAdapter(null);
             binding = null;
@@ -147,18 +120,10 @@ public class MainFragment extends BaseFragment implements TabLayout.OnTabSelecte
         binding = null;
     }
 
-    /*//////////////////////////////////////////////////////////////////////////
-    // Menu
-    //////////////////////////////////////////////////////////////////////////*/
-
     @Override
     public void onCreateOptionsMenu(@NonNull final Menu menu,
                                     @NonNull final MenuInflater inflater) {
         super.onCreateOptionsMenu(menu, inflater);
-        if (DEBUG) {
-            Log.d(TAG, "onCreateOptionsMenu() called with: "
-                    + "menu = [" + menu + "], inflater = [" + inflater + "]");
-        }
         inflater.inflate(R.menu.menu_main_fragment, menu);
 
         final ActionBar supportActionBar = activity.getSupportActionBar();
@@ -181,111 +146,162 @@ public class MainFragment extends BaseFragment implements TabLayout.OnTabSelecte
         return super.onOptionsItemSelected(item);
     }
 
-    /*//////////////////////////////////////////////////////////////////////////
-    // Tabs
-    //////////////////////////////////////////////////////////////////////////*/
-
     private void setupTabs() {
         tabsList.clear();
-        tabsList.addAll(tabsManager.getTabs());
+        tabLabels.clear();
+
+        final Context ctx = requireContext();
+        final int serviceId = ServiceHelper.getSelectedServiceId(ctx);
+
+        tabsList.add(new Tab.DefaultKioskTab());
+        tabLabels.add("For you");
+
+        try {
+            final StreamingService service = NewPipe.getService(serviceId);
+            final String defaultKiosk = service.getKioskList().getDefaultKioskId();
+            for (final String ks : service.getKioskList().getAvailableKiosks()) {
+                if (ks == null || ks.equals(defaultKiosk)) {
+                    continue;
+                }
+                final String lower = ks.toLowerCase(Locale.ROOT);
+                if (lower.contains("gaming") || lower.contains("podcast")) {
+                    continue;
+                }
+                tabsList.add(new Tab.KioskTab(serviceId, ks));
+                if (lower.contains("music")) {
+                    tabLabels.add("Music");
+                } else if (lower.contains("movie")) {
+                    tabLabels.add("Movies");
+                } else if ("live".equals(lower)) {
+                    tabLabels.add("Live");
+                } else {
+                    tabLabels.add(KioskTranslator.getTranslatedKioskName(ks, ctx));
+                }
+            }
+        } catch (final Exception ignored) {
+        }
+
+        tabsList.add(new Tab.SubscriptionsTab());
+        tabLabels.add("Subscriptions");
+
+        tabsList.add(new Tab.BookmarksTab());
+        tabLabels.add("Saved");
 
         if (pagerAdapter == null || !pagerAdapter.sameTabs(tabsList)) {
-            pagerAdapter = new SelectedTabsPagerAdapter(requireContext(),
-                    getChildFragmentManager(), tabsList);
+            pagerAdapter = new SelectedTabsPagerAdapter(ctx, getChildFragmentManager(), tabsList);
         }
 
         binding.pager.setAdapter(null);
         binding.pager.setAdapter(pagerAdapter);
 
-        updateTabsIconAndDescription();
-        updateTitleForTab(binding.pager.getCurrentItem());
-
-        hasTabsChanged = false;
+        selectedIndex = 0;
+        buildPillChips();
+        applyPillsBarTheme();
+        updatePillStyles();
     }
 
-    private void updateTabsIconAndDescription() {
-        for (int i = 0; i < tabsList.size(); i++) {
-            final TabLayout.Tab tabToSet = binding.mainTabLayout.getTabAt(i);
-            if (tabToSet != null) {
-                final Tab tab = tabsList.get(i);
-                tabToSet.setIcon(tab.getTabIconRes(requireContext()));
-                tabToSet.setContentDescription(tab.getTabName(requireContext()));
-            }
+    private void buildPillChips() {
+        if (binding == null) {
+            return;
+        }
+        binding.snapHomePills.removeAllViews();
+        pillViews.clear();
+
+        final Context ctx = requireContext();
+        for (int i = 0; i < tabLabels.size(); i++) {
+            final int pos = i;
+            final TextView pill = new TextView(ctx);
+            pill.setText(tabLabels.get(i));
+            pill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+            pill.setTypeface(null, Typeface.BOLD);
+            pill.setGravity(Gravity.CENTER);
+            pill.setPadding((int) dpToPx(16), (int) dpToPx(8), (int) dpToPx(16), (int) dpToPx(8));
+
+            final LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.setMarginEnd((int) dpToPx(8));
+            pill.setLayoutParams(lp);
+            pill.setOnClickListener(v -> {
+                if (binding != null) {
+                    binding.pager.setCurrentItem(pos, true);
+                }
+            });
+
+            pillViews.add(pill);
+            binding.snapHomePills.addView(pill);
         }
     }
 
-    private void updateTitleForTab(final int tabPosition) {
-        setTitle(tabsList.get(tabPosition).getTabName(requireContext()));
+    private void applyPillsBarTheme() {
+        if (binding == null || prefs == null) {
+            return;
+        }
+        final Context ctx = requireContext();
+        final boolean isLight = ThemeHelper.isLightThemeSelected(ctx);
+        final String themeKey = prefs.getString(getString(R.string.theme_key), "");
+        final String nightKey = prefs.getString(getString(R.string.night_theme_key), "");
+        final boolean isBlack = !isLight
+                && (getString(R.string.black_theme_key).equals(themeKey)
+                || (getString(R.string.auto_device_theme_key).equals(themeKey)
+                && getString(R.string.black_theme_key).equals(nightKey)));
+
+        final int bg = isLight ? Color.WHITE
+                : (isBlack ? Color.BLACK : Color.parseColor("#0D1117"));
+        binding.snapHomePillsBar.setBackgroundColor(bg);
+    }
+
+    private void updatePillStyles() {
+        if (binding == null || getContext() == null) {
+            return;
+        }
+        final boolean isLight = ThemeHelper.isLightThemeSelected(requireContext());
+        final int activeBg = isLight ? Color.parseColor("#111827") : Color.parseColor("#F3F4F6");
+        final int activeText = isLight ? Color.WHITE : Color.parseColor("#111827");
+        final int inactiveBg = isLight ? Color.parseColor("#EFF2F7") : Color.parseColor("#1C2128");
+        final int inactiveText = isLight ? Color.parseColor("#374151") : Color.parseColor("#D1D5DB");
+
+        for (int i = 0; i < pillViews.size(); i++) {
+            final boolean isSel = i == selectedIndex;
+            final TextView pill = pillViews.get(i);
+            pill.setTextColor(isSel ? activeText : inactiveText);
+            final GradientDrawable gd = new GradientDrawable();
+            gd.setColor(isSel ? activeBg : inactiveBg);
+            gd.setCornerRadius(dpToPx(20));
+            pill.setBackground(gd);
+        }
+    }
+
+    private void scrollPillIntoView(final int position) {
+        if (binding == null || position < 0 || position >= pillViews.size()) {
+            return;
+        }
+        final TextView target = pillViews.get(position);
+        binding.snapHomePillsBar.post(() -> {
+            if (binding != null) {
+                final int x = target.getLeft() - (binding.snapHomePillsBar.getWidth() / 2)
+                        + (target.getWidth() / 2);
+                binding.snapHomePillsBar.smoothScrollTo(Math.max(0, x), 0);
+            }
+        });
+    }
+
+    private float dpToPx(final float dp) {
+        return TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, dp,
+                requireContext().getResources().getDisplayMetrics());
     }
 
     public void commitPlaylistTabs() {
-        pagerAdapter.getLocalPlaylistFragments()
-                .stream()
-                .forEach(LocalPlaylistFragment::saveImmediate);
-    }
-
-    private void updateTabLayoutPosition() {
-        final ScrollableTabLayout tabLayout = binding.mainTabLayout;
-        final ViewPager viewPager = binding.pager;
-        final boolean bottom = mainTabsPositionBottom;
-
-        // change layout params to make the tab layout appear either at the top or at the bottom
-        final var tabParams = (RelativeLayout.LayoutParams) tabLayout.getLayoutParams();
-        final var pagerParams = (RelativeLayout.LayoutParams) viewPager.getLayoutParams();
-
-        tabParams.removeRule(bottom ? ALIGN_PARENT_TOP : ALIGN_PARENT_BOTTOM);
-        tabParams.addRule(bottom ? ALIGN_PARENT_BOTTOM : ALIGN_PARENT_TOP);
-        pagerParams.removeRule(bottom ? BELOW : ABOVE);
-        pagerParams.addRule(bottom ? ABOVE : BELOW, R.id.main_tab_layout);
-        tabLayout.setSelectedTabIndicatorGravity(
-                bottom ? INDICATOR_GRAVITY_TOP : INDICATOR_GRAVITY_BOTTOM);
-
-        tabLayout.setLayoutParams(tabParams);
-        viewPager.setLayoutParams(pagerParams);
-
-        // change the background and icon color of the tab layout:
-        // service-colored at the top, app-background-colored at the bottom
-        tabLayout.setBackgroundColor(ThemeHelper.resolveColorFromAttr(requireContext(),
-                bottom ? android.R.attr.windowBackground : R.attr.colorPrimary));
-
-        @ColorInt final int iconColor = bottom
-                ? ThemeHelper.resolveColorFromAttr(requireContext(), android.R.attr.colorAccent)
-                : Color.WHITE;
-        tabLayout.setTabRippleColor(ColorStateList.valueOf(iconColor).withAlpha(32));
-        tabLayout.setTabIconTint(ColorStateList.valueOf(iconColor));
-        tabLayout.setSelectedTabIndicatorColor(iconColor);
-    }
-
-    @Override
-    public void onTabSelected(final TabLayout.Tab selectedTab) {
-        if (DEBUG) {
-            Log.d(TAG, "onTabSelected() called with: selectedTab = [" + selectedTab + "]");
+        if (pagerAdapter != null) {
+            pagerAdapter.getLocalPlaylistFragments()
+                    .stream()
+                    .forEach(LocalPlaylistFragment::saveImmediate);
         }
-        updateTitleForTab(selectedTab.getPosition());
-    }
-
-    @Override
-    public void onTabUnselected(final TabLayout.Tab tab) { }
-
-    @Override
-    public void onTabReselected(final TabLayout.Tab tab) {
-        if (DEBUG) {
-            Log.d(TAG, "onTabReselected() called with: tab = [" + tab + "]");
-        }
-        updateTitleForTab(tab.getPosition());
     }
 
     public static final class SelectedTabsPagerAdapter
             extends FragmentStatePagerAdapterMenuWorkaround {
         private final Context context;
         private final List<Tab> internalTabsList;
-        /**
-         * Keep reference to LocalPlaylistFragments, because their data can be modified by the user
-         * during runtime and changes are not committed immediately. However, in some cases,
-         * the changes need to be committed immediately by calling
-         * {@link LocalPlaylistFragment#saveImmediate()}.
-         * The fragments are removed when {@link LocalPlaylistFragment#onDestroy()} is called.
-         */
         private final List<LocalPlaylistFragment> localPlaylistFragments = new ArrayList<>();
 
         private SelectedTabsPagerAdapter(final Context context,
@@ -300,7 +316,6 @@ public class MainFragment extends BaseFragment implements TabLayout.OnTabSelecte
         @Override
         public Fragment getItem(final int position) {
             final Tab tab = internalTabsList.get(position);
-
             final Fragment fragment;
             try {
                 fragment = tab.getFragment(context);
@@ -312,11 +327,9 @@ public class MainFragment extends BaseFragment implements TabLayout.OnTabSelecte
             if (fragment instanceof BaseFragment) {
                 ((BaseFragment) fragment).useAsFrontPage(true);
             }
-
             if (fragment instanceof LocalPlaylistFragment) {
                 localPlaylistFragments.add((LocalPlaylistFragment) fragment);
             }
-
             return fragment;
         }
 
@@ -326,8 +339,6 @@ public class MainFragment extends BaseFragment implements TabLayout.OnTabSelecte
 
         @Override
         public int getItemPosition(@NonNull final Object object) {
-            // Causes adapter to reload all Fragments when
-            // notifyDataSetChanged is called
             return POSITION_NONE;
         }
 
