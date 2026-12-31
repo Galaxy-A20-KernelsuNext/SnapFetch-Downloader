@@ -45,6 +45,7 @@ import androidx.preference.PreferenceManager;
 
 import com.nononsenseapps.filepicker.Utils;
 
+import org.schabi.newpipe.DownloaderImpl;
 import org.schabi.newpipe.MainActivity;
 import org.schabi.newpipe.R;
 import org.schabi.newpipe.RouterActivity;
@@ -59,6 +60,9 @@ import org.schabi.newpipe.util.FilenameUtils;
 import org.schabi.newpipe.util.ThemeHelper;
 
 import java.io.IOException;
+import java.net.HttpURLConnection;
+import java.net.URI;
+import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -66,6 +70,10 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import us.shandian.giga.service.DownloadManager;
 import us.shandian.giga.service.DownloadManagerService;
@@ -74,31 +82,46 @@ import us.shandian.giga.service.DownloadManagerService.DownloadManagerBinder;
 public class SnapFetchBrowserFragment extends Fragment implements BackPressable {
     private static final String ARG_URL = "arg_url";
     private static final String DEFAULT_HOME = "https://www.google.com";
+    private static final long MIN_VALID_MEDIA_BYTES = 600_000L; // skip tiny previews/ads (< 600 KB)
+
+    private static final Pattern QUALITY_PATTERN =
+            Pattern.compile("(?:^|[^0-9])(2160|1440|1080|720|540|480|360|240|144)[pP]?(?:[^0-9]|$)");
 
     private static final String JS_SNIFFER =
             "(function(){try{"
             + "if(window.__snapSnifferInstalled)return;window.__snapSnifferInstalled=true;"
-            + "var report=function(u,m){"
+            + "var report=function(u,m,q){"
             + "if(!u||typeof u!=='string'||u.indexOf('blob:')===0)return;"
-            + "if(u.indexOf('http')===0){SnapBridge.onMediaFound(u,document.title||'',m||'video/mp4');}"
+            + "u=u.replace(/\\\\\\//g,'/');"
+            + "if(u.indexOf('http')===0){SnapBridge.onMediaFound(u,document.title||'',m||'video/mp4',q||'');}"
+            + "};"
+            + "var scanScripts=function(){"
+            + "try{"
+            + "var html=document.documentElement?document.documentElement.innerHTML:'';"
+            + "var re=/https?:\\\\?\\/\\\\?\\/[^\"'\\s<>]+?\\.mp4[^\"'\\s<>]*/gi;"
+            + "var m,cnt=0;"
+            + "while((m=re.exec(html))!==null&&cnt<20){cnt++;report(m[0],'video/mp4','');}"
+            + "}catch(e){}"
             + "};"
             + "var scan=function(){"
             + "document.querySelectorAll('video,audio,source').forEach(function(el){"
-            + "report(el.currentSrc||el.src, el.type||'');"
+            + "report(el.currentSrc||el.src,el.type||'','');"
             + "});"
             + "var og=document.querySelector('meta[property=\"og:video\"],meta[property=\"og:video:url\"]');"
-            + "if(og)report(og.getAttribute('content'),'video/mp4');"
+            + "if(og)report(og.getAttribute('content'),'video/mp4','');"
+            + "scanScripts();"
             + "};"
             + "var origPlay=HTMLMediaElement.prototype.play;"
             + "HTMLMediaElement.prototype.play=function(){"
-            + "try{report(this.currentSrc||this.src,'video/mp4');}catch(e){}"
+            + "try{report(this.currentSrc||this.src,'video/mp4','');scanScripts();}catch(e){}"
             + "return origPlay.apply(this,arguments);"
             + "};"
-            + "setInterval(scan,1800);scan();"
+            + "setInterval(scan,2500);scan();"
             + "}catch(e){}})();";
 
     private SnapfetchBrowserFragmentBinding binding;
-    private final Map<String, DetectedMedia> detectedMap = new LinkedHashMap<>();
+    private final Map<String, DetectedMedia> detectedByKey = new LinkedHashMap<>();
+    private final ExecutorService probeExecutor = Executors.newFixedThreadPool(3);
     private String currentPageTitle = "Video";
     private String currentPageUrl = DEFAULT_HOME;
 
@@ -183,13 +206,23 @@ public class SnapFetchBrowserFragment extends Fragment implements BackPressable 
         }
     }
 
+    private static int blendColors(final int base, final int tint, final float ratio) {
+        final float inv = 1f - ratio;
+        final int r = Math.round(Color.red(base) * inv + Color.red(tint) * ratio);
+        final int g = Math.round(Color.green(base) * inv + Color.green(tint) * ratio);
+        final int b = Math.round(Color.blue(base) * inv + Color.blue(tint) * ratio);
+        return Color.rgb(r, g, b);
+    }
+
     private void applyThemeStyling() {
         final Context ctx = requireContext();
+        final int accent = getAccentColor();
         final boolean isLight = ThemeHelper.isLightThemeSelected(ctx);
-        final int barBg = isLight ? Color.WHITE : Color.parseColor("#0D1117");
-        final int inputBg = ContextCompat.getColor(ctx,
+        final int barBase = isLight ? Color.WHITE : Color.parseColor("#0D1117");
+        final int barBg = blendColors(barBase, accent, 0.03f);
+        final int inputBg = blendColors(ContextCompat.getColor(ctx,
                 isLight ? R.color.light_card_item_contrast_color
-                        : R.color.dark_card_item_contrast_color);
+                        : R.color.dark_card_item_contrast_color), accent, 0.05f);
         final int textPrimary = isLight ? Color.parseColor("#111827") : Color.parseColor("#F3F4F6");
         final int hintColor = isLight ? Color.parseColor("#6B7280") : Color.parseColor("#9CA3AF");
 
@@ -201,8 +234,7 @@ public class SnapFetchBrowserFragment extends Fragment implements BackPressable 
         binding.snapBrowserUrl.setTextColor(textPrimary);
         binding.snapBrowserUrl.setHintTextColor(hintColor);
         binding.snapBrowserUrl.setBackground(roundedDrawable(inputBg, dpToPx(12)));
-        binding.snapBrowserDownloadFab.setBackground(
-                roundedDrawable(getAccentColor(), dpToPx(24)));
+        binding.snapBrowserDownloadFab.setBackground(roundedDrawable(accent, dpToPx(24)));
     }
 
     private void setupQuickSiteChips() {
@@ -217,10 +249,11 @@ public class SnapFetchBrowserFragment extends Fragment implements BackPressable 
         };
 
         final Context ctx = requireContext();
+        final int accent = getAccentColor();
         final boolean isLight = ThemeHelper.isLightThemeSelected(ctx);
-        final int chipBg = ContextCompat.getColor(ctx,
-                isLight ? R.color.light_card_item_contrast_color
-                        : R.color.dark_card_item_contrast_color);
+        final int chipBg = isLight
+                ? Color.argb(20, Color.red(accent), Color.green(accent), Color.blue(accent))
+                : Color.argb(28, Color.red(accent), Color.green(accent), Color.blue(accent));
         final int chipText = isLight ? Color.parseColor("#1F2937") : Color.parseColor("#E5E7EB");
 
         binding.snapBrowserChips.removeAllViews();
@@ -279,10 +312,7 @@ public class SnapFetchBrowserFragment extends Fragment implements BackPressable 
             public boolean shouldOverrideUrlLoading(final WebView view,
                                                     final WebResourceRequest request) {
                 final String url = request.getUrl().toString();
-                if (!url.startsWith("http://") && !url.startsWith("https://")) {
-                    return true;
-                }
-                return false;
+                return !url.startsWith("http://") && !url.startsWith("https://");
             }
 
             @Override
@@ -293,7 +323,9 @@ public class SnapFetchBrowserFragment extends Fragment implements BackPressable 
                 if (binding != null) {
                     binding.snapBrowserUrl.setText(url);
                 }
-                detectedMap.clear();
+                synchronized (detectedByKey) {
+                    detectedByKey.clear();
+                }
                 updateDownloadFab();
             }
 
@@ -313,7 +345,7 @@ public class SnapFetchBrowserFragment extends Fragment implements BackPressable 
                                                               final WebResourceRequest request) {
                 final String url = request.getUrl().toString();
                 if (isLikelyMediaUrl(url)) {
-                    recordMedia(url, currentPageTitle, guessMime(url));
+                    recordMedia(url, currentPageTitle, guessMime(url), "");
                 }
                 return super.shouldInterceptRequest(view, request);
             }
@@ -388,9 +420,14 @@ public class SnapFetchBrowserFragment extends Fragment implements BackPressable 
         }
         final String lower = url.toLowerCase(Locale.ROOT);
         if (lower.contains("googlevideo.com")
+                || lower.contains(".m3u8")
                 || lower.contains(".m4s")
                 || lower.contains(".ts?")
                 || lower.endsWith(".ts")
+                || lower.contains("preview")
+                || lower.contains("thumb")
+                || lower.contains("sprite")
+                || lower.contains("teaser")
                 || lower.contains(".jpg")
                 || lower.contains(".jpeg")
                 || lower.contains(".png")
@@ -422,23 +459,99 @@ public class SnapFetchBrowserFragment extends Fragment implements BackPressable 
         return "video/mp4";
     }
 
+    private static String buildDedupKey(@NonNull final String url) {
+        try {
+            final URI uri = new URI(url);
+            final String path = uri.getPath() != null ? uri.getPath() : url;
+            final int q = extractResolutionScore(url);
+            return uri.getHost() + "|" + path + "|" + q;
+        } catch (final Exception e) {
+            return url;
+        }
+    }
+
+    private static int extractResolutionScore(@NonNull final String text) {
+        final Matcher m = QUALITY_PATTERN.matcher(text);
+        int best = 0;
+        while (m.find()) {
+            try {
+                final int val = Integer.parseInt(m.group(1));
+                if (val > best) {
+                    best = val;
+                }
+            } catch (final Exception ignored) {
+            }
+        }
+        return best;
+    }
+
     private void recordMedia(@NonNull final String url,
                              @Nullable final String title,
-                             @Nullable final String mime) {
+                             @Nullable final String mime,
+                             @Nullable final String qualityHint) {
         if (!isLikelyMediaUrl(url)) {
             return;
         }
-        synchronized (detectedMap) {
-            if (detectedMap.size() >= 15 || detectedMap.containsKey(url)) {
+        final String key = buildDedupKey(url);
+        final DetectedMedia item;
+        synchronized (detectedByKey) {
+            if (detectedByKey.size() >= 15 || detectedByKey.containsKey(key)) {
                 return;
             }
             final String cleanTitle = !TextUtils.isEmpty(title) ? title : currentPageTitle;
             final String cleanMime = !TextUtils.isEmpty(mime) ? mime : guessMime(url);
-            detectedMap.put(url, new DetectedMedia(url, cleanTitle, cleanMime));
+            int res = extractResolutionScore(url);
+            if (res == 0 && !TextUtils.isEmpty(qualityHint)) {
+                res = extractResolutionScore(qualityHint);
+            }
+            item = new DetectedMedia(key, url, cleanTitle, cleanMime, res);
+            detectedByKey.put(key, item);
         }
+        probeMediaSizeAsync(item);
         if (isAdded()) {
             requireActivity().runOnUiThread(this::updateDownloadFab);
         }
+    }
+
+    private void probeMediaSizeAsync(@NonNull final DetectedMedia item) {
+        final String pageUrl = currentPageUrl;
+        probeExecutor.execute(() -> {
+            HttpURLConnection conn = null;
+            try {
+                conn = (HttpURLConnection) new URL(item.url).openConnection();
+                conn.setRequestMethod("HEAD");
+                conn.setConnectTimeout(5000);
+                conn.setReadTimeout(5000);
+                conn.setInstanceFollowRedirects(true);
+                conn.setRequestProperty("User-Agent", DownloaderImpl.USER_AGENT);
+                if (!TextUtils.isEmpty(pageUrl)) {
+                    conn.setRequestProperty("Referer", pageUrl);
+                    final String cookies = CookieManager.getInstance().getCookie(pageUrl);
+                    if (!TextUtils.isEmpty(cookies)) {
+                        conn.setRequestProperty("Cookie", cookies);
+                    }
+                }
+                final int code = conn.getResponseCode();
+                if (code >= 200 && code < 400) {
+                    final long len = conn.getContentLengthLong();
+                    if (len > 0 && len < MIN_VALID_MEDIA_BYTES) {
+                        synchronized (detectedByKey) {
+                            detectedByKey.remove(item.key);
+                        }
+                    } else if (len > 0) {
+                        item.sizeBytes = len;
+                    }
+                }
+            } catch (final Exception ignored) {
+            } finally {
+                if (conn != null) {
+                    conn.disconnect();
+                }
+            }
+            if (isAdded()) {
+                requireActivity().runOnUiThread(this::updateDownloadFab);
+            }
+        });
     }
 
     private void updateDownloadFab() {
@@ -447,8 +560,8 @@ public class SnapFetchBrowserFragment extends Fragment implements BackPressable 
         }
         final boolean isYt = isYouTubeVideoUrl(currentPageUrl);
         final int count;
-        synchronized (detectedMap) {
-            count = detectedMap.size();
+        synchronized (detectedByKey) {
+            count = detectedByKey.size();
         }
         if (isYt) {
             binding.snapBrowserDownloadFab.setText("⚡  Fetch Formats");
@@ -472,27 +585,53 @@ public class SnapFetchBrowserFragment extends Fragment implements BackPressable 
         }
 
         final List<DetectedMedia> list;
-        synchronized (detectedMap) {
-            list = new ArrayList<>(detectedMap.values());
+        synchronized (detectedByKey) {
+            list = new ArrayList<>(detectedByKey.values());
         }
         if (list.isEmpty()) {
             Toast.makeText(requireContext(),
-                    "Play the video first so SnapFetch can detect it", Toast.LENGTH_SHORT).show();
+                    "Play the video first so SnapFetch can detect its formats",
+                    Toast.LENGTH_SHORT).show();
             return;
         }
+
+        list.sort((a, b) -> {
+            final int qCmp = Integer.compare(b.resolution, a.resolution);
+            if (qCmp != 0) {
+                return qCmp;
+            }
+            return Long.compare(b.sizeBytes, a.sizeBytes);
+        });
 
         final String[] labels = new String[list.size()];
         for (int i = 0; i < list.size(); i++) {
             final DetectedMedia m = list.get(i);
-            final String tag = m.mime.startsWith("audio/") ? "AUDIO" : "VIDEO";
-            labels[i] = tag + " • " + m.title;
+            final String typeTag = m.mime.startsWith("audio/") ? "AUDIO"
+                    : (m.resolution > 0 ? m.resolution + "p" : "MP4");
+            final String fmt = m.mime.contains("webm") ? "WEBM"
+                    : (m.mime.contains("mpeg") ? "MP3"
+                    : (m.mime.startsWith("audio/") ? "M4A" : "MP4"));
+            final String sizePart = m.sizeBytes > 0 ? " • " + formatBytes(m.sizeBytes) : "";
+            final String shortTitle = m.title.length() > 38
+                    ? m.title.substring(0, 38) + "..." : m.title;
+            labels[i] = typeTag + " • " + fmt + sizePart + "\n" + shortTitle;
         }
 
         new AlertDialog.Builder(requireContext())
-                .setTitle("Detected Media (" + list.size() + ")")
+                .setTitle("Select Quality (" + list.size() + ")")
                 .setItems(labels, (d, which) -> startBrowserDownload(list.get(which)))
                 .setNegativeButton(R.string.cancel, null)
                 .show();
+    }
+
+    private static String formatBytes(final long bytes) {
+        if (bytes < 1024L * 1024L) {
+            return String.format(Locale.US, "%.0f KB", bytes / 1024.0);
+        }
+        if (bytes < 1024L * 1024L * 1024L) {
+            return String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0));
+        }
+        return String.format(Locale.US, "%.2f GB", bytes / (1024.0 * 1024.0 * 1024.0));
     }
 
     private void startBrowserDownload(@NonNull final DetectedMedia media) {
@@ -515,7 +654,8 @@ public class SnapFetchBrowserFragment extends Fragment implements BackPressable 
         final String ext = media.mime.contains("mpeg") ? "mp3"
                 : (media.mime.contains("mp4") && isAudio ? "m4a"
                 : (media.mime.contains("webm") ? "webm" : "mp4"));
-        final String safeName = FilenameUtils.createFilename(ctx, media.title) + "." + ext;
+        final String resTag = media.resolution > 0 ? "_" + media.resolution + "p" : "";
+        final String safeName = FilenameUtils.createFilename(ctx, media.title) + resTag + "." + ext;
 
         if (!storageDir.mkdirs()) {
             Toast.makeText(ctx, R.string.error_path_creation, Toast.LENGTH_SHORT).show();
@@ -531,7 +671,7 @@ public class SnapFetchBrowserFragment extends Fragment implements BackPressable 
                 .getInt(getString(R.string.default_download_threads), 6);
 
         DownloadManagerService.startMission(ctx, new String[]{media.url}, out, kind, threads,
-                null, null, null, 0, new ArrayList<>());
+                null, null, null, media.sizeBytes, new ArrayList<>());
         Toast.makeText(ctx, getString(R.string.download_has_started), Toast.LENGTH_SHORT).show();
     }
 
@@ -591,6 +731,7 @@ public class SnapFetchBrowserFragment extends Fragment implements BackPressable 
 
     @Override
     public void onDestroyView() {
+        probeExecutor.shutdownNow();
         if (binding != null) {
             binding.snapBrowserWebview.stopLoading();
             binding.snapBrowserWebview.destroy();
@@ -613,20 +754,32 @@ public class SnapFetchBrowserFragment extends Fragment implements BackPressable 
 
     private final class SnapBridge {
         @JavascriptInterface
-        public void onMediaFound(final String url, final String title, final String mime) {
-            recordMedia(url, title, mime);
+        public void onMediaFound(final String url,
+                                 final String title,
+                                 final String mime,
+                                 final String qualityHint) {
+            recordMedia(url, title, mime, qualityHint);
         }
     }
 
     private static final class DetectedMedia {
+        final String key;
         final String url;
         final String title;
         final String mime;
+        final int resolution;
+        volatile long sizeBytes;
 
-        DetectedMedia(final String url, final String title, final String mime) {
+        DetectedMedia(final String key,
+                      final String url,
+                      final String title,
+                      final String mime,
+                      final int resolution) {
+            this.key = key;
             this.url = url;
             this.title = title;
             this.mime = mime;
+            this.resolution = resolution;
         }
     }
 }
