@@ -154,6 +154,19 @@ public class MainActivity extends AppCompatActivity {
         MigrationManager.showUserInfoIfPresent(this);
     }
 
+    @Override
+    public void setTitle(final CharSequence title) {
+        final Fragment f = getSupportFragmentManager().findFragmentById(R.id.fragment_holder);
+        if (f instanceof MainFragment) {
+            super.setTitle("");
+            if (toolbarLayoutBinding != null) {
+                toolbarLayoutBinding.toolbar.setTitle("");
+            }
+            return;
+        }
+        super.setTitle(title);
+    }
+
     public int getSnapAccentColor() {
         final String hex = sharedPreferences != null
                 ? sharedPreferences.getString(PREF_ACCENT_COLOR, DEFAULT_ACCENT_HEX)
@@ -163,6 +176,14 @@ public class MainActivity extends AppCompatActivity {
         } catch (final Exception e) {
             return Color.parseColor(DEFAULT_ACCENT_HEX);
         }
+    }
+
+    private static int blendColors(final int base, final int tint, final float ratio) {
+        final float inv = 1f - ratio;
+        final int r = Math.round(Color.red(base) * inv + Color.red(tint) * ratio);
+        final int g = Math.round(Color.green(base) * inv + Color.green(tint) * ratio);
+        final int b = Math.round(Color.blue(base) * inv + Color.blue(tint) * ratio);
+        return Color.rgb(r, g, b);
     }
 
     private void applySnapFetchChromeTheme() {
@@ -177,11 +198,13 @@ public class MainActivity extends AppCompatActivity {
                 || (getString(R.string.auto_device_theme_key).equals(themeKey)
                 && getString(R.string.black_theme_key).equals(nightKey)));
 
-        final int chromeBg = isLight ? Color.WHITE
-                : (isBlack ? Color.BLACK : Color.parseColor("#0D1117"));
+        final int accent = getSnapAccentColor();
+        final int chromeBg = isLight ? blendColors(Color.WHITE, accent, 0.03f)
+                : (isBlack ? Color.BLACK : blendColors(Color.parseColor("#0D1117"), accent, 0.05f));
+        final int pageBg = isLight ? blendColors(Color.parseColor("#F6F8FB"), accent, 0.03f)
+                : (isBlack ? Color.BLACK : blendColors(Color.parseColor("#0D1117"), accent, 0.03f));
         final int textPrimary = isLight ? Color.parseColor("#111827") : Color.parseColor("#F3F4F6");
         final int navInactive = isLight ? Color.parseColor("#6B7280") : Color.parseColor("#8B949E");
-        final int accent = getSnapAccentColor();
 
         getWindow().setStatusBarColor(chromeBg);
         getWindow().setNavigationBarColor(chromeBg);
@@ -192,6 +215,8 @@ public class MainActivity extends AppCompatActivity {
             insets.setAppearanceLightNavigationBars(isLight);
         }
 
+        mainBinding.getRoot().setBackgroundColor(pageBg);
+        mainBinding.fragmentHolder.setBackgroundColor(pageBg);
         toolbarLayoutBinding.toolbar.setBackgroundColor(chromeBg);
         toolbarLayoutBinding.toolbar.setTitleTextColor(textPrimary);
         toolbarLayoutBinding.toolbar.setSubtitleTextColor(navInactive);
@@ -207,7 +232,7 @@ public class MainActivity extends AppCompatActivity {
         mainBinding.snapBottomNav.setItemIconTintList(navColors);
         mainBinding.snapBottomNav.setItemTextColor(navColors);
         mainBinding.snapBottomNav.setItemActiveIndicatorColor(
-                ColorStateList.valueOf(Color.argb(26,
+                ColorStateList.valueOf(Color.argb(30,
                         Color.red(accent), Color.green(accent), Color.blue(accent))));
     }
 
@@ -542,6 +567,8 @@ public class MainActivity extends AppCompatActivity {
         if (isHome) {
             getSupportActionBar().setDisplayHomeAsUpEnabled(false);
             getSupportActionBar().setDisplayShowTitleEnabled(false);
+            getSupportActionBar().setTitle("");
+            toolbarLayoutBinding.toolbar.setTitle("");
             toolbarLayoutBinding.toolbar.setNavigationIcon(null);
             toolbarLayoutBinding.toolbar.setContentInsetsRelative((int) (14 * d), (int) (8 * d));
         } else {
