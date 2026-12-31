@@ -6,10 +6,14 @@ import android.view.MenuInflater;
 import android.view.MenuItem;
 
 import androidx.annotation.NonNull;
+import androidx.preference.Preference;
+import androidx.preference.PreferenceScreen;
 
 import org.schabi.newpipe.MainActivity;
 import org.schabi.newpipe.R;
-import org.schabi.newpipe.util.ReleaseVersionUtil;
+
+import java.util.ArrayList;
+import java.util.List;
 
 public class MainSettingsFragment extends BasePreferenceFragment {
     public static final boolean DEBUG = MainActivity.DEBUG;
@@ -19,22 +23,37 @@ public class MainSettingsFragment extends BasePreferenceFragment {
     @Override
     public void onCreatePreferences(final Bundle savedInstanceState, final String rootKey) {
         addPreferencesFromResourceRegistry();
+        setHasOptionsMenu(true);
 
-        setHasOptionsMenu(true); // Otherwise onCreateOptionsMenu is not called
+        final PreferenceScreen screen = getPreferenceScreen();
+        final List<Preference> toRemove = new ArrayList<>();
 
-        // Check if the app is updatable
-        if (!ReleaseVersionUtil.INSTANCE.isReleaseApk()) {
-            getPreferenceScreen().removePreference(
-                    requirePreference(R.string.update_pref_screen_key));
+        for (int i = 0; i < screen.getPreferenceCount(); i++) {
+            final Preference pref = screen.getPreference(i);
+            final String frag = pref.getFragment() != null ? pref.getFragment() : "";
 
-            defaultPreferences.edit().putBoolean(getString(R.string.update_app_key), false).apply();
+            if (frag.contains("DownloadSettingsFragment")) {
+                pref.setTitle("Download Settings");
+                pref.setSummary("Audio & Video folders, Direct Share & Threads");
+            } else if (frag.contains("AppearanceSettingsFragment")) {
+                pref.setTitle("Theme & Appearance");
+                pref.setSummary("Clean White, Midnight Dark & AMOLED Black");
+            } else if (frag.contains("VideoAudioSettingsFragment")) {
+                pref.setTitle("Player & Quality");
+                pref.setSummary("Default resolution, background play & gestures");
+            } else if (frag.contains("NotificationSettingsFragment")) {
+                pref.setTitle("Notifications");
+                pref.setSummary("Download progress & media alerts");
+            } else {
+                toRemove.add(pref);
+            }
         }
 
-        // Hide debug preferences in RELEASE build variant
-        if (!DEBUG) {
-            getPreferenceScreen().removePreference(
-                    requirePreference(R.string.debug_pref_screen_key));
+        for (final Preference pref : toRemove) {
+            screen.removePreference(pref);
         }
+
+        defaultPreferences.edit().putBoolean(getString(R.string.update_app_key), false).apply();
     }
 
     @Override
@@ -44,24 +63,21 @@ public class MainSettingsFragment extends BasePreferenceFragment {
     ) {
         super.onCreateOptionsMenu(menu, inflater);
 
-        // -- Link settings activity and register menu --
         settingsActivity = (SettingsActivity) getActivity();
-
         inflater.inflate(R.menu.menu_settings_main_fragment, menu);
 
         final MenuItem menuSearchItem = menu.getItem(0);
-
-        settingsActivity.setMenuSearchItem(menuSearchItem);
-
-        menuSearchItem.setOnMenuItemClickListener(ev -> {
-            settingsActivity.setSearchActive(true);
-            return true;
-        });
+        if (settingsActivity != null) {
+            settingsActivity.setMenuSearchItem(menuSearchItem);
+            menuSearchItem.setOnMenuItemClickListener(ev -> {
+                settingsActivity.setSearchActive(true);
+                return true;
+            });
+        }
     }
 
     @Override
     public void onDestroy() {
-        // Unlink activity so that we don't get memory problems
         if (settingsActivity != null) {
             settingsActivity.setMenuSearchItem(null);
             settingsActivity = null;
