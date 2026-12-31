@@ -123,11 +123,6 @@ public class DownloadManagerService extends Service {
 
     private PendingIntent mOpenDownloadList;
 
-    /**
-     * notify media scanner on downloaded media file (Android 10-16 SAF & File fix)
-     *
-     * @param file the downloaded file uri
-     */
     private void notifyMediaScanner(Uri file) {
         if (file == null) return;
         try {
@@ -155,7 +150,6 @@ public class DownloadManagerService extends Service {
                     return Environment.getExternalStorageDirectory() + "/" + split[1];
                 }
             } catch (Exception ignored) {
-                // fallback silently
             }
         }
         return null;
@@ -180,10 +174,6 @@ public class DownloadManagerService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
-
-        if (DEBUG) {
-            Log.d(TAG, "onCreate");
-        }
 
         mBinder = new DownloadManagerBinder();
         mHandler = new Handler(this::handleMessage);
@@ -239,13 +229,8 @@ public class DownloadManagerService extends Service {
 
     @Override
     public int onStartCommand(final Intent intent, int flags, int startId) {
-        if (DEBUG) {
-            Log.d(TAG, intent == null ? "Restarting" : "Starting");
-        }
-
         if (intent == null) return START_NOT_STICKY;
 
-        Log.i(TAG, "Got intent: " + intent);
         String action = intent.getAction();
         if (action != null) {
             if (action.equals(Intent.ACTION_RUN)) {
@@ -272,14 +257,10 @@ public class DownloadManagerService extends Service {
     public void onDestroy() {
         super.onDestroy();
 
-        if (DEBUG) {
-            Log.d(TAG, "Destroying");
-        }
-
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE);
 
         if (mNotificationManager != null && downloadDoneNotification != null) {
-            downloadDoneNotification.setDeleteIntent(null);// prevent NewPipe running when is killed, cleared from recent, etc
+            downloadDoneNotification.setDeleteIntent(null);
             mNotificationManager.notify(DOWNLOADS_NOTIFICATION_ID, downloadDoneNotification.build());
         }
 
@@ -343,7 +324,6 @@ public class DownloadManagerService extends Service {
 
         if (info == null) {
             status = NetworkState.Unavailable;
-            Log.i(TAG, "Active network [connectivity is unavailable]");
         } else {
             boolean connected = info.isConnected();
             boolean metered = mConnectivityManager.isActiveNetworkMetered();
@@ -352,11 +332,9 @@ public class DownloadManagerService extends Service {
                 status = metered ? NetworkState.MeteredOperating : NetworkState.Operating;
             else
                 status = NetworkState.Unavailable;
-
-            Log.i(TAG, "Active network [connected=" + connected + " metered=" + metered + "] " + info.toString());
         }
 
-        if (mManager == null) return;// avoid race-conditions while the service is starting
+        if (mManager == null) return;
         mManager.handleConnectivityState(status, updateOnly);
     }
 
@@ -394,20 +372,6 @@ public class DownloadManagerService extends Service {
         mForeground = state;
     }
 
-    /**
-     * Start a new download mission
-     *
-     * @param context      the activity context
-     * @param urls         array of urls to download
-     * @param storage      where the file is saved
-     * @param kind         type of file (a: audio  v: video  s: subtitle ?: file-extension defined)
-     * @param threads      the number of threads maximal used to download chunks of the file.
-     * @param psName       the name of the required post-processing algorithm, or {@code null} to ignore.
-     * @param streamInfo   stream metadata that may be written into the downloaded file.
-     * @param psArgs       the arguments for the post-processing algorithm.
-     * @param nearLength   the approximated final length of the file
-     * @param recoveryInfo array of MissionRecoveryInfo, in case is required recover the download
-     */
     public static void startMission(Context context, String[] urls, StoredFileHelper storage,
                                     char kind, int threads, StreamInfo streamInfo, String psName,
                                     String[] psArgs, long nearLength,
@@ -448,7 +412,7 @@ public class DownloadManagerService extends Service {
         try {
             storage = new StoredFileHelper(this, parentPath, path, tag);
         } catch (IOException e) {
-            throw new RuntimeException(e);// this never should happen
+            throw new RuntimeException(e);
         }
 
         Postprocessing ps;
@@ -466,12 +430,14 @@ public class DownloadManagerService extends Service {
             mission.snapTitle = streamInfo.getName();
             mission.snapArtist = streamInfo.getUploaderName();
             mission.snapThumbnailUrl = pickBestThumbnailUrl(streamInfo.getThumbnails());
+        } else {
+            mission.source = (urls != null && urls.length > 0) ? urls[0] : "";
         }
 
         if (ps != null)
             ps.setTemporalDir(DownloadManager.pickAvailableTemporalDir(this));
 
-        handleConnectivityState(true);// first check the actual network status
+        handleConnectivityState(true);
 
         mManager.startMission(mission);
     }
@@ -569,7 +535,6 @@ public class DownloadManagerService extends Service {
         if (path == null || path.isEmpty()) return null;
 
         if (path.charAt(0) == File.separatorChar) {
-            Log.i(TAG, "Old save path style present: " + path);
             path = "";
             mPrefs.edit().putString(getString(prefKey), "").apply();
         }
@@ -577,16 +542,11 @@ public class DownloadManagerService extends Service {
         try {
             return new StoredDirectoryHelper(this, Uri.parse(path), tag);
         } catch (Exception e) {
-            Log.e(TAG, "Failed to load the storage of " + tag + " from " + path, e);
             Toast.makeText(this, R.string.no_available_dir, Toast.LENGTH_LONG).show();
         }
 
         return null;
     }
-
-    ////////////////////////////////////////////////////////////////////////////////////////////////
-    // Wrappers for DownloadManager
-    ////////////////////////////////////////////////////////////////////////////////////////////////
 
     public class DownloadManagerBinder extends Binder {
         public DownloadManager getDownloadManager() {
@@ -637,7 +597,5 @@ public class DownloadManagerService extends Service {
         public void enableNotifications(boolean enable) {
             mDownloadNotificationEnable = enable;
         }
-
     }
-
 }
