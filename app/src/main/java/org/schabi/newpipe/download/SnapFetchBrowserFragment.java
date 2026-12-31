@@ -1,18 +1,13 @@
 package org.schabi.newpipe.download;
 
 import android.annotation.SuppressLint;
-import android.app.Activity;
-import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
-import android.content.ServiceConnection;
 import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
-import android.net.Uri;
 import android.os.Bundle;
-import android.os.IBinder;
 import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.KeyEvent;
@@ -33,33 +28,21 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import androidx.activity.result.ActivityResult;
-import androidx.activity.result.ActivityResultLauncher;
-import androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
-import androidx.appcompat.app.AlertDialog;
 import androidx.core.content.ContextCompat;
 import androidx.fragment.app.Fragment;
 import androidx.preference.PreferenceManager;
-
-import com.nononsenseapps.filepicker.Utils;
 
 import org.schabi.newpipe.DownloaderImpl;
 import org.schabi.newpipe.MainActivity;
 import org.schabi.newpipe.R;
 import org.schabi.newpipe.RouterActivity;
 import org.schabi.newpipe.databinding.SnapfetchBrowserFragmentBinding;
+import org.schabi.newpipe.download.SnapExternalDownloadDialog.MediaOption;
 import org.schabi.newpipe.fragments.BackPressable;
-import org.schabi.newpipe.settings.NewPipeSettings;
-import org.schabi.newpipe.streams.io.NoFileManagerSafeGuard;
-import org.schabi.newpipe.streams.io.StoredDirectoryHelper;
-import org.schabi.newpipe.streams.io.StoredFileHelper;
-import org.schabi.newpipe.util.FilePickerActivityHelper;
-import org.schabi.newpipe.util.FilenameUtils;
 import org.schabi.newpipe.util.ThemeHelper;
 
-import java.io.IOException;
 import java.net.HttpURLConnection;
 import java.net.URI;
 import java.net.URL;
@@ -67,7 +50,6 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
@@ -75,14 +57,10 @@ import java.util.concurrent.Executors;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-import us.shandian.giga.service.DownloadManager;
-import us.shandian.giga.service.DownloadManagerService;
-import us.shandian.giga.service.DownloadManagerService.DownloadManagerBinder;
-
 public class SnapFetchBrowserFragment extends Fragment implements BackPressable {
     private static final String ARG_URL = "arg_url";
     private static final String DEFAULT_HOME = "https://www.google.com";
-    private static final long MIN_VALID_MEDIA_BYTES = 600_000L; // skip tiny previews/ads (< 600 KB)
+    private static final long MIN_VALID_MEDIA_BYTES = 600_000L;
 
     private static final Pattern QUALITY_PATTERN =
             Pattern.compile("(?:^|[^0-9])(2160|1440|1080|720|540|480|360|240|144)[pP]?(?:[^0-9]|$)");
@@ -95,45 +73,44 @@ public class SnapFetchBrowserFragment extends Fragment implements BackPressable 
             + "u=u.replace(/\\\\\\//g,'/');"
             + "if(u.indexOf('http')===0){SnapBridge.onMediaFound(u,document.title||'',m||'video/mp4',q||'');}"
             + "};"
-            + "var scanScripts=function(){"
-            + "try{"
-            + "var html=document.documentElement?document.documentElement.innerHTML:'';"
-            + "var re=/https?:\\\\?\\/\\\\?\\/[^\"'\\s<>]+?\\.mp4[^\"'\\s<>]*/gi;"
-            + "var m,cnt=0;"
-            + "while((m=re.exec(html))!==null&&cnt<20){cnt++;report(m[0],'video/mp4','');}"
-            + "}catch(e){}"
-            + "};"
-            + "var scan=function(){"
-            + "document.querySelectorAll('video,audio,source').forEach(function(el){"
-            + "report(el.currentSrc||el.src,el.type||'','');"
+            + "var scanActive=function(){"
+            + "var vids=document.querySelectorAll('video,audio');"
+            + "vids.forEach(function(el){"
+            + "var rect=el.getBoundingClientRect();"
+            + "if(el.tagName==='VIDEO'&&rect.width>0&&rect.width<160)return;"
+            + "var s=el.currentSrc||el.src;"
+            + "if(s)report(s,el.tagName==='AUDIO'?'audio/mp4':'video/mp4','');"
+            + "el.querySelectorAll('source').forEach(function(srcEl){"
+            + "if(srcEl.src)report(srcEl.src,srcEl.type||'video/mp4',srcEl.getAttribute('label')||'');"
+            + "});"
             + "});"
             + "var og=document.querySelector('meta[property=\"og:video\"],meta[property=\"og:video:url\"]');"
             + "if(og)report(og.getAttribute('content'),'video/mp4','');"
-            + "scanScripts();"
+            + "try{"
+            + "for(var k in window){"
+            + "if(k.indexOf('flashvars_')===0&&window[k]&&window[k].mediaDefinitions){"
+            + "window[k].mediaDefinitions.forEach(function(md){"
+            + "if(md&&md.videoUrl&&md.format==='mp4'){"
+            + "report(md.videoUrl,'video/mp4',String(md.quality||''));"
+            + "}"
+            + "});"
+            + "}"
+            + "}"
+            + "}catch(e){}"
             + "};"
             + "var origPlay=HTMLMediaElement.prototype.play;"
             + "HTMLMediaElement.prototype.play=function(){"
-            + "try{report(this.currentSrc||this.src,'video/mp4','');scanScripts();}catch(e){}"
+            + "try{var s=this.currentSrc||this.src;if(s)report(s,'video/mp4','');scanActive();}catch(e){}"
             + "return origPlay.apply(this,arguments);"
             + "};"
-            + "setInterval(scan,2500);scan();"
+            + "setInterval(scanActive,2200);scanActive();"
             + "}catch(e){}})();";
 
     private SnapfetchBrowserFragmentBinding binding;
-    private final Map<String, DetectedMedia> detectedByKey = new LinkedHashMap<>();
+    private final Map<String, MediaOptionEntry> detectedByKey = new LinkedHashMap<>();
     private final ExecutorService probeExecutor = Executors.newFixedThreadPool(3);
     private String currentPageTitle = "Video";
     private String currentPageUrl = DEFAULT_HOME;
-
-    private StoredDirectoryHelper mainStorageVideo;
-    private StoredDirectoryHelper mainStorageAudio;
-    private DownloadManager downloadManager;
-    private DetectedMedia pendingDownloadMedia;
-
-    private final ActivityResultLauncher<Intent> pickVideoFolderLauncher =
-            registerForActivityResult(new StartActivityForResult(), this::onPickVideoFolderResult);
-    private final ActivityResultLauncher<Intent> pickAudioFolderLauncher =
-            registerForActivityResult(new StartActivityForResult(), this::onPickAudioFolderResult);
 
     public static SnapFetchBrowserFragment newInstance(@Nullable final String url) {
         final SnapFetchBrowserFragment f = new SnapFetchBrowserFragment();
@@ -158,7 +135,6 @@ public class SnapFetchBrowserFragment extends Fragment implements BackPressable 
                               @Nullable final Bundle savedInstanceState) {
         super.onViewCreated(view, savedInstanceState);
 
-        bindDownloadService();
         applyThemeStyling();
         setupQuickSiteChips();
         setupWebView();
@@ -171,32 +147,9 @@ public class SnapFetchBrowserFragment extends Fragment implements BackPressable 
         loadUrlInput(initialUrl);
     }
 
-    private void bindDownloadService() {
-        final Context ctx = requireContext();
-        final Intent intent = new Intent(ctx, DownloadManagerService.class);
-        ctx.startService(intent);
-        ctx.bindService(intent, new ServiceConnection() {
-            @Override
-            public void onServiceConnected(final ComponentName name, final IBinder service) {
-                if (!isAdded()) {
-                    ctx.unbindService(this);
-                    return;
-                }
-                final DownloadManagerBinder mgr = (DownloadManagerBinder) service;
-                mainStorageAudio = mgr.getMainStorageAudio();
-                mainStorageVideo = mgr.getMainStorageVideo();
-                downloadManager = mgr.getDownloadManager();
-                ctx.unbindService(this);
-            }
-
-            @Override
-            public void onServiceDisconnected(final ComponentName name) {
-            }
-        }, Context.BIND_AUTO_CREATE);
-    }
-
     private int getAccentColor() {
-        final SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(requireContext());
+        final SharedPreferences prefs =
+                PreferenceManager.getDefaultSharedPreferences(requireContext());
         final String hex = prefs.getString(MainActivity.PREF_ACCENT_COLOR,
                 MainActivity.DEFAULT_ACCENT_HEX);
         try {
@@ -345,7 +298,7 @@ public class SnapFetchBrowserFragment extends Fragment implements BackPressable 
                                                               final WebResourceRequest request) {
                 final String url = request.getUrl().toString();
                 if (isLikelyMediaUrl(url)) {
-                    recordMedia(url, currentPageTitle, guessMime(url), "");
+                    recordMedia(url, guessMime(url), "");
                 }
                 return super.shouldInterceptRequest(view, request);
             }
@@ -376,7 +329,7 @@ public class SnapFetchBrowserFragment extends Fragment implements BackPressable 
             return false;
         });
 
-        binding.snapBrowserDownloadFab.setOnClickListener(v -> showDetectedMediaDialog());
+        binding.snapBrowserDownloadFab.setOnClickListener(v -> showDetectedMediaPopup());
     }
 
     public void loadUrlInput(@Nullable final String rawInput) {
@@ -428,6 +381,8 @@ public class SnapFetchBrowserFragment extends Fragment implements BackPressable 
                 || lower.contains("thumb")
                 || lower.contains("sprite")
                 || lower.contains("teaser")
+                || lower.contains("doubleclick")
+                || lower.contains("ads.")
                 || lower.contains(".jpg")
                 || lower.contains(".jpeg")
                 || lower.contains(".png")
@@ -486,25 +441,23 @@ public class SnapFetchBrowserFragment extends Fragment implements BackPressable 
     }
 
     private void recordMedia(@NonNull final String url,
-                             @Nullable final String title,
                              @Nullable final String mime,
                              @Nullable final String qualityHint) {
         if (!isLikelyMediaUrl(url)) {
             return;
         }
         final String key = buildDedupKey(url);
-        final DetectedMedia item;
+        final MediaOptionEntry item;
         synchronized (detectedByKey) {
-            if (detectedByKey.size() >= 15 || detectedByKey.containsKey(key)) {
+            if (detectedByKey.size() >= 10 || detectedByKey.containsKey(key)) {
                 return;
             }
-            final String cleanTitle = !TextUtils.isEmpty(title) ? title : currentPageTitle;
             final String cleanMime = !TextUtils.isEmpty(mime) ? mime : guessMime(url);
             int res = extractResolutionScore(url);
             if (res == 0 && !TextUtils.isEmpty(qualityHint)) {
                 res = extractResolutionScore(qualityHint);
             }
-            item = new DetectedMedia(key, url, cleanTitle, cleanMime, res);
+            item = new MediaOptionEntry(key, url, cleanMime, res);
             detectedByKey.put(key, item);
         }
         probeMediaSizeAsync(item);
@@ -513,7 +466,7 @@ public class SnapFetchBrowserFragment extends Fragment implements BackPressable 
         }
     }
 
-    private void probeMediaSizeAsync(@NonNull final DetectedMedia item) {
+    private void probeMediaSizeAsync(@NonNull final MediaOptionEntry item) {
         final String pageUrl = currentPageUrl;
         probeExecutor.execute(() -> {
             HttpURLConnection conn = null;
@@ -574,7 +527,7 @@ public class SnapFetchBrowserFragment extends Fragment implements BackPressable 
         }
     }
 
-    private void showDetectedMediaDialog() {
+    private void showDetectedMediaPopup() {
         if (isYouTubeVideoUrl(currentPageUrl)) {
             final Intent i = new Intent(requireContext(), RouterActivity.class);
             i.setAction(Intent.ACTION_SEND);
@@ -584,140 +537,30 @@ public class SnapFetchBrowserFragment extends Fragment implements BackPressable 
             return;
         }
 
-        final List<DetectedMedia> list;
+        final ArrayList<MediaOption> options = new ArrayList<>();
         synchronized (detectedByKey) {
-            list = new ArrayList<>(detectedByKey.values());
+            for (final MediaOptionEntry e : detectedByKey.values()) {
+                options.add(new MediaOption(e.url, e.mime, e.resolution, e.sizeBytes));
+            }
         }
-        if (list.isEmpty()) {
+        if (options.isEmpty()) {
             Toast.makeText(requireContext(),
                     "Play the video first so SnapFetch can detect its formats",
                     Toast.LENGTH_SHORT).show();
             return;
         }
 
-        list.sort((a, b) -> {
-            final int qCmp = Integer.compare(b.resolution, a.resolution);
-            if (qCmp != 0) {
-                return qCmp;
-            }
-            return Long.compare(b.sizeBytes, a.sizeBytes);
-        });
-
-        final String[] labels = new String[list.size()];
-        for (int i = 0; i < list.size(); i++) {
-            final DetectedMedia m = list.get(i);
-            final String typeTag = m.mime.startsWith("audio/") ? "AUDIO"
-                    : (m.resolution > 0 ? m.resolution + "p" : "MP4");
-            final String fmt = m.mime.contains("webm") ? "WEBM"
-                    : (m.mime.contains("mpeg") ? "MP3"
-                    : (m.mime.startsWith("audio/") ? "M4A" : "MP4"));
-            final String sizePart = m.sizeBytes > 0 ? " • " + formatBytes(m.sizeBytes) : "";
-            final String shortTitle = m.title.length() > 38
-                    ? m.title.substring(0, 38) + "..." : m.title;
-            labels[i] = typeTag + " • " + fmt + sizePart + "\n" + shortTitle;
-        }
-
-        new AlertDialog.Builder(requireContext())
-                .setTitle("Select Quality (" + list.size() + ")")
-                .setItems(labels, (d, which) -> startBrowserDownload(list.get(which)))
-                .setNegativeButton(R.string.cancel, null)
-                .show();
-    }
-
-    private static String formatBytes(final long bytes) {
-        if (bytes < 1024L * 1024L) {
-            return String.format(Locale.US, "%.0f KB", bytes / 1024.0);
-        }
-        if (bytes < 1024L * 1024L * 1024L) {
-            return String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0));
-        }
-        return String.format(Locale.US, "%.2f GB", bytes / (1024.0 * 1024.0 * 1024.0));
-    }
-
-    private void startBrowserDownload(@NonNull final DetectedMedia media) {
-        final Context ctx = requireContext();
-        final boolean isAudio = media.mime.startsWith("audio/");
-        final char kind = isAudio ? 'a' : 'v';
-        final StoredDirectoryHelper storageDir = isAudio ? mainStorageAudio : mainStorageVideo;
-
-        if (storageDir == null
-                || storageDir.isDirect() == NewPipeSettings.useStorageAccessFramework(ctx)
-                || storageDir.isInvalidSafStorage()) {
-            pendingDownloadMedia = media;
-            Toast.makeText(ctx, getString(R.string.no_dir_yet), Toast.LENGTH_LONG).show();
-            NoFileManagerSafeGuard.launchSafe(
-                    isAudio ? pickAudioFolderLauncher : pickVideoFolderLauncher,
-                    StoredDirectoryHelper.getPicker(ctx), "SnapBrowser", ctx);
-            return;
-        }
-
-        final String ext = media.mime.contains("mpeg") ? "mp3"
-                : (media.mime.contains("mp4") && isAudio ? "m4a"
-                : (media.mime.contains("webm") ? "webm" : "mp4"));
-        final String resTag = media.resolution > 0 ? "_" + media.resolution + "p" : "";
-        final String safeName = FilenameUtils.createFilename(ctx, media.title) + resTag + "." + ext;
-
-        if (!storageDir.mkdirs()) {
-            Toast.makeText(ctx, R.string.error_path_creation, Toast.LENGTH_SHORT).show();
-            return;
-        }
-        final StoredFileHelper out = storageDir.createUniqueFile(safeName, media.mime);
-        if (out == null || !out.canWrite()) {
-            Toast.makeText(ctx, R.string.error_file_creation, Toast.LENGTH_SHORT).show();
-            return;
-        }
-
-        final int threads = PreferenceManager.getDefaultSharedPreferences(ctx)
-                .getInt(getString(R.string.default_download_threads), 6);
-
-        DownloadManagerService.startMission(ctx, new String[]{media.url}, out, kind, threads,
-                null, null, null, media.sizeBytes, new ArrayList<>());
-        Toast.makeText(ctx, getString(R.string.download_has_started), Toast.LENGTH_SHORT).show();
-    }
-
-    private void onPickVideoFolderResult(final ActivityResult res) {
-        onPickFolderResult(res, getString(R.string.download_path_video_key),
-                DownloadManager.TAG_VIDEO, false);
-    }
-
-    private void onPickAudioFolderResult(final ActivityResult res) {
-        onPickFolderResult(res, getString(R.string.download_path_audio_key),
-                DownloadManager.TAG_AUDIO, true);
-    }
-
-    private void onPickFolderResult(@NonNull final ActivityResult result,
-                                    final String key,
-                                    final String tag,
-                                    final boolean isAudio) {
-        if (result.getResultCode() != Activity.RESULT_OK
-                || result.getData() == null
-                || result.getData().getData() == null) {
-            return;
-        }
-        final Context ctx = requireContext();
-        Uri uri = result.getData().getData();
-        if (FilePickerActivityHelper.isOwnFileUri(ctx, uri)) {
-            uri = Uri.fromFile(Utils.getFileForUri(uri));
-        } else {
-            ctx.grantUriPermission(ctx.getPackageName(), uri,
-                    StoredDirectoryHelper.PERMISSION_FLAGS);
-        }
-        PreferenceManager.getDefaultSharedPreferences(ctx).edit().putString(key,
-                uri.toString()).apply();
+        String host = "";
         try {
-            final StoredDirectoryHelper dir = new StoredDirectoryHelper(ctx, uri, tag);
-            if (isAudio) {
-                mainStorageAudio = dir;
-            } else {
-                mainStorageVideo = dir;
+            final String h = new URI(currentPageUrl).getHost();
+            if (h != null) {
+                host = h.replaceFirst("^www\\.", "");
             }
-            if (pendingDownloadMedia != null) {
-                final DetectedMedia m = pendingDownloadMedia;
-                pendingDownloadMedia = null;
-                startBrowserDownload(m);
-            }
-        } catch (final IOException ignored) {
+        } catch (final Exception ignored) {
         }
+
+        SnapExternalDownloadDialog.newInstance(currentPageTitle, host, options)
+                .show(getParentFragmentManager(), "snapExtDownload");
     }
 
     @Override
@@ -758,26 +601,26 @@ public class SnapFetchBrowserFragment extends Fragment implements BackPressable 
                                  final String title,
                                  final String mime,
                                  final String qualityHint) {
-            recordMedia(url, title, mime, qualityHint);
+            if (!TextUtils.isEmpty(title)) {
+                currentPageTitle = title;
+            }
+            recordMedia(url, mime, qualityHint);
         }
     }
 
-    private static final class DetectedMedia {
+    private static final class MediaOptionEntry {
         final String key;
         final String url;
-        final String title;
         final String mime;
         final int resolution;
         volatile long sizeBytes;
 
-        DetectedMedia(final String key,
-                      final String url,
-                      final String title,
-                      final String mime,
-                      final int resolution) {
+        MediaOptionEntry(final String key,
+                         final String url,
+                         final String mime,
+                         final int resolution) {
             this.key = key;
             this.url = url;
-            this.title = title;
             this.mime = mime;
             this.resolution = resolution;
         }
